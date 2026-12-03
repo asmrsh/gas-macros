@@ -82,6 +82,36 @@ other:
         self.assertIn(r'gas_ascii_len msg, "a,b\n\"quoted\""', self.file.read_text())
         self.assertEqual(self.cli("scan")["files"], [])
 
+    def test_comparisons_keep_width_order_and_local_labels(self):
+        self.file.write_text(r"""
+.text
+    cmpb $' ', %al
+    je 1f
+    cmpb $'#', %al
+    je 1f
+    cmpb $'\t', %al
+    je 1f
+    cmpl $0x21, %eax
+    je 1f
+    cmpl $-1, %eax
+    je 1f
+    cmpq $2, %rax
+    je 2f
+    cmpq $3, %rax
+    je 1f
+1:
+    ret
+2:
+    ret
+""".lstrip())
+        result = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(result["files"][0]["rules"], {"gas_je_any": 2})
+        output = self.file.read_text()
+        self.assertIn(r"gas_je_any b, %al, 1f, $' ', $'#', $'\t'", output)
+        self.assertIn("gas_je_any l, %eax, 1f, $0x21, $-1", output)
+        self.assertIn("cmpq $2, %rax\n    je 2f\n    cmpq $3, %rax", output)
+        self.assertEqual(self.cli("scan")["files"], [])
+
     def test_wrong_macro_preserves_source(self):
         headers = self.root / "include" / "gas-macros"
         headers.mkdir(parents=True)

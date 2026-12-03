@@ -26,6 +26,10 @@ INCLUDE = re.compile(r'\s*\.include\s+"(gas-macros/[^"]+)"')
 OPEN = re.compile(r"\.(?:if\w*|macro|irp|irpc|rept)(?:\s|$)")
 CLOSE = re.compile(r"\.(?:endif|endm|endr)(?:\s|$)")
 INSTRUCTION = re.compile(r"[a-z][a-z0-9]*(?:\s+[^;#]+)?$")
+COMPARE_IMMEDIATE = re.compile(
+    rf"cmp([bwlq])\s+(\$(?:{IMMEDIATE}|'(?:\\.|[^'\\,])'))\s*,\s*(%[a-z][a-z0-9]*)"
+)
+JUMP_EQUAL = re.compile(rf"je\s+({SYMBOL}|[0-9]+[fb])")
 RIP = re.compile(rf"{SYMBOL}(?=\(%rip\))")
 
 
@@ -175,7 +179,9 @@ def code_lines(lines, insert, wrapped):
         elif OPEN.match(clean):
             depth += 1
             yield None
-        elif depth or clean.startswith((".else", ".elseif")) or ";" in clean or "#" in clean:
+        elif depth or clean.startswith((".else", ".elseif")) or (
+            (";" in clean or "#" in clean) and not COMPARE_IMMEDIATE.fullmatch(clean)
+        ):
             yield None
         else:
             yield clean
@@ -206,6 +212,28 @@ def constants(lines, start):
         replacement = f"gas_equ {prefix}, " + ", ".join(f'"{name}, {value}"' for name, value in entries)
         if len(replacement) <= 100:
             yield replacement, len(entries), "gas_equ"
+
+
+def comparisons(lines, start):
+    first = COMPARE_IMMEDIATE.fullmatch(lines[start] or "")
+    if not first or start + 1 >= len(lines):
+        return
+    jump = JUMP_EQUAL.fullmatch(lines[start + 1] or "")
+    if not jump:
+        return
+    width, immediate, value = first.groups()
+    target = jump[1]
+    operands = [immediate]
+    for i in range(start + 2, len(lines) - 1, 2):
+        compare = COMPARE_IMMEDIATE.fullmatch(lines[i] or "")
+        if not compare or (compare[1], compare[3]) != (width, value):
+            break
+        branch = JUMP_EQUAL.fullmatch(lines[i + 1] or "")
+        if not branch or branch[1] != target:
+            break
+        operands.append(compare[2])
+    if len(operands) > 1:
+        yield f"gas_je_any {width}, {value}, {target}, " + ", ".join(operands), 2 * len(operands)
 
 
 def discover(lines, path, found):
@@ -262,6 +290,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None):
                     continue
                 tail = ", ".join(captures[a] for a in args)
                 groups[header].append((i, len(body), f"{name} {tail}".rstrip(), name))
+        groups["branch.inc"].extend((i, length, text, "gas_je_any") for text, length in comparisons(visible, i))
         groups["equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
 
     def render(edits):

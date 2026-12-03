@@ -51,6 +51,15 @@ Pass an address suffix such as `(%rsi)` when that register holds an offset into 
 single RX load segment covering the header and payload and clobbers `%rax`
 and `%rcx`.
 
+`gas-macros/branch.inc` provides `gas_je_any width, value, target, immediates...`.
+It emits a comparison and conditional jump for every immediate, in order.
+Use `b`, `w`, `l` or `q` for the operand width.
+
+```asm
+.include "gas-macros/branch.inc"
+    gas_je_any b, %al, .Lspace, $' ', $'\t', $'\n', $'\r'
+```
+
 ## Find and apply macros
 
 Run the CLI from this checkout with Python 3, Git and GNU binutils. It scans GNU as `.s` and `.inc` files. The optional `--encoding` flag uses `tiktoken`. Without it, the tool measures UTF-8 bytes. Verified scans and `apply` use GNU as to resolve named constants such as `.equ` and `gas_equ` values when matching fixed immediate operands.
