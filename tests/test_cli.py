@@ -91,6 +91,22 @@ other:
         self.assertIn("ELF comparison failed", error)
         self.assertEqual(self.file.read_text(), SOURCE)
 
+    def test_mmap_template_preserves_the_syscall(self):
+        self.file.write_text("""
+.text
+    movq $9, %rax
+    xorq %rdi, %rdi
+    movq $4096, %rsi
+    movq $3, %rdx
+    movq $0x22, %r10
+    movq $-1, %r8
+    xorq %r9, %r9
+    syscall
+""".lstrip())
+        result = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(result["files"][0]["rules"], {"gas_mmap_rw": 1})
+        self.assertIn("gas_mmap_rw $4096", self.file.read_text())
+
     def test_opaque_macro_and_conditional(self):
         body = ".macro custom\n" + SOURCE + ".endm\n"
         self.file.write_text(body + ".if 1\n" + SOURCE + ".endif\n")

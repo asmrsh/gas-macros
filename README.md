@@ -40,6 +40,11 @@ Use explicit stack instructions in code checked by a version of `asff`
 that reads GAS source without expanding macros. The automatic replacement
 tool takes this into account by leaving stack sequences explicit.
 
+`gas-macros/mmap.inc` provides `gas_mmap_rw length` for a private anonymous
+read/write mapping on Linux x86-64. Pass a byte length such as `$4096` or
+`%rbx`. The operand must be independent of `%rax` and `%rdi`. Check the raw
+kernel result in `%rax` with `cmpq $-4095, %rax` and `jae` to handle errors.
+
 `gas-macros/elf64.inc` provides `gas_elf64_exec_header base, [(entry_register)]`.
 Pass a writable 120-byte buffer in `%r8` and the payload size in `%rdi`.
 Pass an address suffix such as `(%rsi)` when that register holds an offset into the payload. The macro emits a
