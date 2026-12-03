@@ -40,6 +40,12 @@ Use explicit stack instructions in code checked by a version of `asff`
 that reads GAS source without expanding macros. The automatic replacement
 tool takes this into account by leaving stack sequences explicit.
 
+`gas-macros/elf64.inc` provides `gas_elf64_exec_header base, [(entry_register)]`.
+Pass a writable 120-byte buffer in `%r8` and the payload size in `%rdi`.
+Pass an address suffix such as `(%rsi)` when that register holds an offset into the payload. The macro emits a
+single RX load segment covering the header and payload and clobbers `%rax`
+and `%rcx`.
+
 ## Find and apply macros
 
 Run the CLI from this checkout with Python 3, Git and GNU binutils. It scans GNU as `.s` and `.inc` files. The optional `--encoding` flag uses `tiktoken`. Without it, the tool measures UTF-8 bytes.
