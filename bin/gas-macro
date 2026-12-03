@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 import difflib
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,9 @@ LIBRARY = Path(__file__).resolve().parents[1] / "include" / "gas-macros"
 SUFFIXES = {".s", ".inc"}
 IGNORED = {"build", "dist", "target", "vendor", "node_modules", "__pycache__"}
 SYMBOL = r"[A-Za-z_.$][A-Za-z0-9_.$]*"
+INTEGER = r"[+-]?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)"
+IMMEDIATE = rf"(?:{INTEGER}|{SYMBOL})"
+OPERAND = rf"(?:%[a-z][a-z0-9]*|\${INTEGER}|{SYMBOL})"
 EQU = re.compile(rf"\.equ\s+({SYMBOL})\s*,\s*([A-Za-z0-9_ ().+*/<>&|~^-]+)")
 INCLUDE = re.compile(r'\s*\.include\s+"(gas-macros/[^"]+)"')
 OPEN = re.compile(r"\.(?:if\w*|macro|irp|irpc|rept)(?:\s|$)")
@@ -69,23 +73,44 @@ def source_files(paths):
 def whitespace_pattern(text):
     pattern = []
     bound = set()
-    pieces = r'("\\[a-zA-Z_]\w*"|\\[a-zA-Z_]\w*|\\\(\)|\s+|,)'
+    fixed = {}
+    instruction = text.strip()[:1].isalpha()
+    immediates = rf"|\${INTEGER}(?=\s*(?:,|$))" if instruction else ""
+    pieces = rf'("\\[a-zA-Z_]\w*"|\\[a-zA-Z_]\w*|\\\(\)|\s+|,{immediates})'
     for part in re.split(pieces, text.strip()):
         if part == r"\()":
             continue
         if part.startswith(('"\\', "\\")):
             quoted = part.startswith('"')
             name = part[2:-1] if quoted else part[1:]
-            operand = r'"(?:[^"\\]|\\.)*"' if quoted else SYMBOL
+            operand = r'"(?:[^"\\]|\\.)*"' if quoted else (OPERAND if instruction else SYMBOL)
             pattern.append(rf"(?P<{name}>{operand})" if name not in bound else rf"(?P={name})")
             bound.add(name)
+        elif re.fullmatch(rf"\${INTEGER}", part):
+            name = f"__imm{len(fixed)}"
+            fixed[name] = integer(part[1:])
+            pattern.append(rf"\$(?P<{name}>{IMMEDIATE})")
         elif part == ",":
             pattern.append(r"\s*,\s*")
         elif part.isspace():
             pattern.append(r"\s+")
         else:
             pattern.append(re.escape(part))
-    return re.compile("".join(pattern))
+    return re.compile("".join(pattern)), fixed
+
+
+def integer(text):
+    if not re.fullmatch(INTEGER, text):
+        return None
+    digits = text.lstrip("+-").lower()
+    if digits.startswith(("0x", "0b")):
+        base = 0
+    else:
+        base = 8 if len(digits) > 1 and digits.startswith("0") else 10
+    try:
+        return int(text, base) & ((1 << 64) - 1)
+    except ValueError:
+        return None
 
 
 def templates():
@@ -104,8 +129,8 @@ def templates():
             if not statements or any(OPEN.match(s.strip()) or not s.strip() for s in statements):
                 raise ValueError(f"{path}:{i + 1}: template must have a linear, nonempty body")
             body = [whitespace_pattern(s) for s in statements]
-            if set(args) != {name for pattern in body for name in pattern.groupindex}:
-                raise ValueError(f"{path}:{i + 1}: template operands must be simple symbol or quoted string parameters")
+            if set(args) != {name for pattern, fixed in body for name in pattern.groupindex if name not in fixed}:
+                raise ValueError(f"{path}:{i + 1}: template arguments must be simple operands or quoted strings")
             yield declaration[1], args, body, path.name
 
 
@@ -194,7 +219,7 @@ def discover(lines, path, found):
                 found[tuple(block)].append((path, i))
 
 
-def rewrite(src, rules, measure, found=None, path=None):
+def rewrite(src, rules, measure, found=None, path=None, resolve=None):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     visible = list(code_lines(lines, insert, wrapped))
@@ -214,12 +239,27 @@ def rewrite(src, rules, measure, found=None, path=None):
             if len(window) != len(body):
                 continue
             captures = {}
-            for pattern, line in zip(body, window):
+            aliases = []
+            for (pattern, fixed), line in zip(body, window):
                 match = pattern.fullmatch(line or "")
-                if not match or any(k in captures and captures[k] != v for k, v in match.groupdict().items()):
+                if not match:
                     break
-                captures.update(match.groupdict())
+                operands = match.groupdict()
+                mismatched = False
+                for key, expected in fixed.items():
+                    operand = operands.pop(key)
+                    actual = integer(operand)
+                    if actual is None:
+                        aliases.append((operand, expected))
+                    elif actual != expected:
+                        mismatched = True
+                        break
+                if mismatched or any(k in captures and captures[k] != v for k, v in operands.items()):
+                    break
+                captures.update(operands)
             else:
+                if aliases and (resolve is None or any(resolve().get(alias) != value for alias, value in aliases)):
+                    continue
                 tail = ", ".join(captures[a] for a in args)
                 groups[header].append((i, len(body), f"{name} {tail}".rstrip(), name))
         groups["equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
@@ -256,10 +296,31 @@ def rewrite(src, rules, measure, found=None, path=None):
     return render(selected), selected
 
 
-def verify(plan, assembler, objcopy, extra):
-    path, root, before, after, edits = plan
+def assemble(path, root, source, assembler, obj, extra):
     options = ["--64", "--fatal-warnings", "-I", root / "include", "-I", root / ".asmr/include"]
     options += [arg for p in extra for arg in ("-I", p)]
+    assembled = subprocess.run([assembler, *options, "-o", obj, "-"], input=source.encode(), cwd=root,
+                               capture_output=True, check=False, timeout=20)
+    if assembled.returncode:
+        detail = assembled.stderr.decode(errors="replace").strip()
+        raise ValueError(f"{path}: assembler failed\n{detail}")
+
+
+def absolute_values(path, root, source, extra):
+    with tempfile.TemporaryDirectory(prefix="gas-macro-symbols-") as temp:
+        obj = Path(temp, "unit.o")
+        assemble(path, root, source, "as", obj, extra)
+        result = subprocess.check_output(["nm", "-P", "--defined-only", obj], text=True, timeout=20)
+    values = {}
+    for line in result.splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[1] in ("a", "A"):
+            values[fields[0]] = int(fields[2], 16)
+    return values
+
+
+def verify(plan, assembler, objcopy, extra):
+    path, root, before, after, edits = plan
     guards = []
     for header in sorted({e.header for e in edits}):
         local_header = (LIBRARY / header).read_text().splitlines()
@@ -270,11 +331,7 @@ def verify(plan, assembler, objcopy, extra):
         objects = []
         for source in (before, after):
             obj = Path(temp, "unit.o")
-            assembled = subprocess.run([assembler, *options, "-o", obj, "-"], input=source.encode(), cwd=root,
-                                       capture_output=True, check=False, timeout=20)
-            if assembled.returncode:
-                detail = assembled.stderr.decode(errors="replace").strip()
-                raise ValueError(f"{path}: assembler failed\n{detail}")
+            assemble(path, root, source, assembler, obj, extra)
             subprocess.run([objcopy, *(f"--strip-symbol={guard}" for guard in guards), obj], cwd=root, check=True, timeout=20)
             objects.append(obj.read_bytes())
         if objects[0] != objects[1]:
@@ -333,7 +390,7 @@ def main():
     parser.add_argument("--discover", type=int, default=0, metavar="N", help="show up to N recurring instruction templates")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--diff", action="store_true")
-    parser.add_argument("--verify", action="store_true", help="assemble and compare candidates during a read-only scan")
+    parser.add_argument("--verify", action="store_true", help="resolve constants and compare ELF in a read-only scan")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     args = parser.parse_intermixed_args()
     measure = lambda s: len(s.encode())
@@ -347,6 +404,8 @@ def main():
     patterns = defaultdict(list) if args.discover > 0 else None
     plans = []
     skipped = []
+    failures = {}
+    extra = [p.resolve() for p in args.includes]
     for path in paths:
         try:
             before = path.read_bytes().decode()
@@ -356,15 +415,27 @@ def main():
         if "\0" in before:
             skipped.append(str(path))
             continue
-        after, edits = rewrite(before, rules, measure, patterns, path)
+        root_for_file = cache(lambda: project_root(path))
+
+        @cache
+        def resolve():
+            try:
+                return absolute_values(path, root_for_file(), before, extra)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                if args.mode == "apply":
+                    raise
+                failures[str(path)] = str(error)
+                return {}
+
+        resolver = resolve if args.verify or args.mode == "apply" else None
+        after, edits = rewrite(before, rules, measure, patterns, path, resolver)
         if before != after:
-            plans.append((path, project_root(path), before, after, edits))
+            plans.append((path, root_for_file(), before, after, edits))
     verified = set()
-    failures = {}
     if args.verify or args.mode == "apply":
         for plan in plans:
             try:
-                verify(plan, "as", "objcopy", [p.resolve() for p in args.includes])
+                verify(plan, "as", "objcopy", extra)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 if args.mode == "apply":
                     raise
