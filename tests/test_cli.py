@@ -1,0 +1,100 @@
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / "bin/gas-macro"
+HEADERS = ROOT / "include"
+SOURCE = """# Run the rewrite against the macro package's own headers.
+.ifndef DEMO_INC
+.equ DEMO_INC, 1
+
+.equ DEMO_ONE, 1
+.equ DEMO_TWO, 2
+.equ DEMO_THREE, 3
+.equ DEMO_FOUR, 4
+.equ DEMO_FIVE, 5
+.equ DEMO_SIX, 6
+.section .text.demo_one,"axG",@progbits,demo_one,comdat
+.globl demo_one
+demo_one:
+    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00
+    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00
+    ret
+.section .text.demo_two,"axG",@progbits,demo_two,comdat
+.globl demo_two
+demo_two:
+    .byte 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00
+    ret
+.endif
+"""
+
+
+class MacroCLI(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.file = self.root / "demo.inc"
+        self.file.write_text(SOURCE)
+
+    def cli(self, mode, *args, succeeds=True):
+        result = subprocess.run(
+            [CLI, mode, self.file, "--json", *args], cwd=self.root,
+            capture_output=True, text=True,
+        )
+        if succeeds:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        return result.stderr
+
+    def test_scan_apply_and_idempotence(self):
+        report = self.cli("scan", "--diff")
+        self.assertGreater(report["saved"], 0)
+        self.assertEqual(report["files"][0]["rules"], {".gas_comdat": 2, "gas_enum": 1, "gas_nop5": 2, "gas_nop8": 1})
+        self.assertEqual(self.file.read_text(), SOURCE)
+        verified = self.cli("scan", "--verify", "-I", HEADERS)
+        self.assertEqual(verified["verified_saved"], report["saved"])
+        self.assertEqual(self.file.read_text(), SOURCE)
+        applied = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(applied["saved"], report["saved"])
+        output = self.file.read_text()
+        self.assertIn('.equ DEMO_INC, 1\n.include "gas-macros/elf.inc"', output)
+        self.assertIn("gas_enum DEMO_, 1, ONE, TWO, THREE, FOUR, FIVE, SIX", output)
+        self.assertIn(".globl demo_one\ndemo_one:", output)
+        self.assertEqual(self.cli("scan")["files"], [])
+
+    def test_wrong_macro_preserves_source(self):
+        headers = self.root / "include" / "gas-macros"
+        headers.mkdir(parents=True)
+        (headers / "nop.inc").write_text(
+            (HEADERS / "gas-macros/nop.inc").read_text().replace("0x44", "0x45"))
+        error = self.cli("apply", "-I", HEADERS, succeeds=False)
+        self.assertIn("ELF comparison failed", error)
+        self.assertEqual(self.file.read_text(), SOURCE)
+
+    def test_opaque_macro_and_conditional(self):
+        body = ".macro custom\n" + SOURCE + ".endm\n"
+        self.file.write_text(body + ".if 1\n" + SOURCE + ".endif\n")
+        self.assertEqual(self.cli("scan")["files"], [])
+
+    def test_guard_with_else_is_opaque(self):
+        self.file.write_text(SOURCE.removesuffix(".endif\n") + ".else\n" + SOURCE + ".endif\n")
+        self.assertEqual(self.cli("scan")["files"], [])
+
+    def test_comdat_requires_same_section_and_group_symbol(self):
+        source = SOURCE.replace("@progbits,demo_one,comdat", "@progbits,other,comdat")
+        self.file.write_text(source)
+        diff = self.cli("scan", "--diff")["files"][0]["diff"]
+        self.assertNotIn("+.gas_comdat demo_one", diff)
+
+    def test_missing_dependency_preserves_source(self):
+        self.cli("apply", succeeds=False)
+        self.assertEqual(self.file.read_text(), SOURCE)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""Find and verify repeatable GNU as macro substitutions."""
+import argparse
+from collections import Counter, defaultdict
+import difflib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+
+LIBRARY = Path(__file__).resolve().parents[1] / "include" / "gas-macros"
+SUFFIXES = {".s", ".inc"}
+IGNORED = {"build", "dist", "target", "vendor", "node_modules", "__pycache__"}
+SYMBOL = r"[A-Za-z_.$][A-Za-z0-9_.$]*"
+EQU = re.compile(rf"\.equ\s+({SYMBOL})\s*,\s*([A-Za-z0-9_ ().+*/<>&|~^-]+)")
+INCLUDE = re.compile(r'\s*\.include\s+"(gas-macros/[^"]+)"')
+OPEN = re.compile(r"\.(?:if\w*|macro|irp|irpc|rept)(?:\s|$)")
+CLOSE = re.compile(r"\.(?:endif|endm|endr)(?:\s|$)")
+INSTRUCTION = re.compile(r"[a-z][a-z0-9]*(?:\s+[^;#]+)?$")
+RIP = re.compile(rf"{SYMBOL}(?=\(%rip\))")
+
+
+@dataclass(frozen=True)
+class Edit:
+    start: int
+    end: int
+    text: str
+    header: str
+    rule: str
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", root, *args], capture_output=True, check=False)
+
+
+def tracked(root):
+    result = git(root, "ls-files", "-z", "--", ".")
+    if result.returncode:
+        for directory, dirs, files in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in IGNORED)
+            for name in sorted(files):
+                yield Path(directory, name)
+    else:
+        yield from (root / os.fsdecode(name) for name in result.stdout.split(b"\0") if name)
+
+
+def project_root(path):
+    result = git(path.parent, "rev-parse", "--show-toplevel")
+    if result.returncode == 0:
+        return Path(os.fsdecode(result.stdout.rstrip(b"\n")))
+    return next((p for p in path.parents if (p / "asmr.toml").is_file()), path.parent)
+
+
+def source_files(paths):
+    for path in paths:
+        if path.is_file():
+            yield path
+        elif path.is_dir():
+            yield from tracked(path)
+        else:
+            raise ValueError(f"path does not exist: {path}")
+
+
+def whitespace_pattern(text):
+    pattern = []
+    bound = set()
+    for part in re.split(r"(\\[a-zA-Z_]\w*|\s+|,)", text.strip()):
+        if part.startswith("\\"):
+            name = part[1:]
+            pattern.append(rf"(?P<{name}>{SYMBOL})" if name not in bound else rf"(?P={name})")
+            bound.add(name)
+        elif part == ",":
+            pattern.append(r"\s*,\s*")
+        elif part.isspace():
+            pattern.append(r"\s+")
+        else:
+            pattern.append(re.escape(part))
+    return re.compile("".join(pattern))
+
+
+def templates():
+    # The comment opts a linear macro into matching against its actual GAS body.
+    for path in sorted(LIBRARY.glob("*.inc")):
+        lines = path.read_text().splitlines()
+        for i, line in enumerate(lines[:-1]):
+            if line.strip() != "# gas-macro: match":
+                continue
+            declaration = lines[i + 1].split(None, 2)
+            if len(declaration) < 2 or declaration[0] != ".macro":
+                raise ValueError(f"{path}:{i + 1}: expected .macro after match comment")
+            end = lines.index(".endm", i + 2)
+            statements = lines[i + 2:end]
+            args = re.split(r"[,\s]+", declaration[2]) if len(declaration) == 3 else []
+            if not statements or any(OPEN.match(s.strip()) or not s.strip() for s in statements):
+                raise ValueError(f"{path}:{i + 1}: template must have a linear, nonempty body")
+            body = [whitespace_pattern(s) for s in statements]
+            if set(args) != {name for pattern in body for name in pattern.groupindex}:
+                raise ValueError(f"{path}:{i + 1}: template operands must be simple symbol parameters")
+            yield declaration[1], args, body, path.name
+
+
+def import_position(lines):
+    significant = [i for i, s in enumerate(lines) if s.strip() and not s.lstrip().startswith("#")]
+    if not significant:
+        return 0, False
+    first = significant[0]
+    guard = re.fullmatch(rf"\.ifndef\s+({SYMBOL})", lines[first].strip())
+    wrapped = bool(
+        guard and first + 1 < len(lines)
+        and re.fullmatch(rf"\.equ\s+{re.escape(guard[1])}\s*,\s*1", lines[first + 1].strip())
+        and lines[significant[-1]].strip() == ".endif"
+    )
+    if wrapped:
+        depth = 1
+        for index in significant[1:]:
+            clean = lines[index].strip()
+            if OPEN.match(clean):
+                depth += 1
+            elif CLOSE.match(clean):
+                depth -= 1
+                if depth == 0:
+                    wrapped = index == significant[-1]
+                    break
+            elif depth == 1 and clean.startswith((".else", ".elseif")):
+                wrapped = False
+                break
+    return first + 2 if wrapped else first, wrapped
+
+
+def code_lines(lines, insert, wrapped):
+    # Treat conditional blocks, repeat bodies and macro definitions as opaque.
+    depth = 0
+    for i, line in enumerate(lines):
+        clean = line.strip()
+        if wrapped and i in {insert - 2, insert - 1}:
+            yield None
+        elif CLOSE.match(clean):
+            depth = max(0, depth - 1)
+            yield None
+        elif OPEN.match(clean):
+            depth += 1
+            yield None
+        elif depth or clean.startswith((".else", ".elseif")) or ";" in clean or "#" in clean:
+            yield None
+        else:
+            yield clean
+
+
+def constants(lines, start):
+    first = EQU.fullmatch(lines[start] or "")
+    if not first or "_" not in first[1] or first[1].startswith((".", "$")):
+        return
+    prefix = first[1].split("_", 1)[0] + "_"
+    entries = []
+    for line in lines[start:start + 8]:
+        entry = EQU.fullmatch(line or "")
+        if not entry or not entry[1].startswith(prefix) or entry[1] == prefix:
+            break
+        entries.append((entry[1][len(prefix):], entry[2].strip()))
+        if len(entries) < 3:
+            continue
+        names, values = zip(*entries)
+        try:
+            numbers = [int(value, 0) for value in values]
+        except ValueError:
+            numbers = []
+        if numbers and numbers == list(range(numbers[0], numbers[0] + len(entries))):
+            replacement = f"gas_enum {prefix}, {values[0]}, " + ", ".join(names)
+            if len(replacement) <= 100:
+                yield replacement, len(entries), "gas_enum"
+        replacement = f"gas_equ {prefix}, " + ", ".join(f'"{name}, {value}"' for name, value in entries)
+        if len(replacement) <= 100:
+            yield replacement, len(entries), "gas_equ"
+
+
+def discover(lines, path, found):
+    for i in range(len(lines) - 2):
+        block = []
+        for line in lines[i:i + 5]:
+            if not line or not INSTRUCTION.fullmatch(line) or line.endswith(":"):
+                break
+            block.append(RIP.sub("<symbol>", " ".join(line.split())))
+            if len(block) >= 3:
+                found[tuple(block)].append((path, i))
+
+
+def rewrite(src, rules, measure, found=None, path=None):
+    lines = src.splitlines(keepends=True)
+    insert, wrapped = import_position(lines)
+    visible = list(code_lines(lines, insert, wrapped))
+    if found is not None:
+        discover(visible, path, found)
+    imported = {Path(m[1]).name for line in visible if line and (m := INCLUDE.match(line))}
+    groups = defaultdict(list)
+    seen_text = False
+    for i, clean in enumerate(visible):
+        if not clean:
+            continue
+        seen_text = seen_text or clean.startswith((".text", ".section .text", ".gas_comdat"))
+        for name, args, body, header in rules:
+            if seen_text and name == ".gas_rodata_comdat":
+                continue
+            window = visible[i:i + len(body)]
+            if len(window) != len(body):
+                continue
+            captures = {}
+            for pattern, line in zip(body, window):
+                match = pattern.fullmatch(line or "")
+                if not match or any(k in captures and captures[k] != v for k, v in match.groupdict().items()):
+                    break
+                captures.update(match.groupdict())
+            else:
+                tail = ", ".join(captures[a] for a in args)
+                groups[header].append((i, len(body), f"{name} {tail}".rstrip(), name))
+        groups["equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
+
+    def render(edits):
+        result = list(lines)
+        for edit in sorted(edits, key=lambda e: e.start, reverse=True):
+            result[edit.start:edit.end] = [edit.text]
+        headers = sorted({e.header for e in edits} - imported)
+        result[insert:insert] = [f'.include "gas-macros/{header}"{newline}' for header in headers]
+        return "".join(result)
+
+    newline = "\r\n" if "\r\n" in src and "\n" not in src.replace("\r\n", "") else "\n"
+    selected = []
+    for header, matches in sorted(groups.items()):
+        best = {}
+        # Consider each contiguous prefix and choose the largest local token saving.
+        for start, size, replacement, rule in matches:
+            end = start + size
+            indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())]
+            ending = newline if lines[end - 1].endswith("\n") else ""
+            text = indent + replacement + ending
+            delta = measure("".join(lines[start:end])) - measure(text)
+            if delta > 0 and (start not in best or delta > best[start][0]):
+                best[start] = delta, Edit(start, end, text, header, rule)
+        extra = []
+        end = -1
+        for i, (_, edit) in sorted(best.items()):
+            if i >= end:
+                extra.append(edit)
+                end = edit.end
+        if extra and measure(render(selected + extra)) < measure(render(selected)):
+            selected.extend(extra)
+    return render(selected), selected
+
+
+def verify(plan, assembler, objcopy, extra):
+    path, root, before, after, edits = plan
+    options = ["--64", "--fatal-warnings", "-I", root / "include", "-I", root / ".asmr/include"]
+    options += [arg for p in extra for arg in ("-I", p)]
+    guards = []
+    for header in sorted({e.header for e in edits}):
+        local_header = (LIBRARY / header).read_text().splitlines()
+        insert, wrapped = import_position(local_header)
+        if wrapped:
+            guards.append(local_header[insert - 2].split()[1])
+    with tempfile.TemporaryDirectory(prefix="gas-macro-") as temp:
+        objects = []
+        for source in (before, after):
+            obj = Path(temp, "unit.o")
+            assembled = subprocess.run([assembler, *options, "-o", obj, "-"], input=source.encode(), cwd=root,
+                                       capture_output=True, check=False, timeout=20)
+            if assembled.returncode:
+                detail = assembled.stderr.decode(errors="replace").strip()
+                raise ValueError(f"{path}: assembler failed\n{detail}")
+            subprocess.run([objcopy, *(f"--strip-symbol={guard}" for guard in guards), obj], cwd=root, check=True, timeout=20)
+            objects.append(obj.read_bytes())
+        if objects[0] != objects[1]:
+            raise ValueError(f"{path}: ELF comparison failed")
+
+
+def write_file(path, before, after):
+    mode = path.stat().st_mode
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as temp:
+            temp_path = Path(temp.name)
+            os.fchmod(temp.fileno(), stat.S_IMODE(mode))
+            temp.write(after.encode())
+        if path.is_symlink() or path.read_bytes() != before.encode():
+            raise ValueError(f"{path}: changed during verification")
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def summary(patterns, limit):
+    ranked = []
+    for block, occurrences in patterns.items():
+        end = {}
+        actual = []
+        for file, start in occurrences:
+            if start >= end.get(file, 0):
+                actual.append((file, start))
+                end[file] = start + len(block)
+        if len(actual) >= 3:
+            ranked.append(((len(actual) - 1) * len(block), block, actual))
+    ranked.sort(key=lambda row: (-row[0], -len(row[1]), row[1]))
+    covered = defaultdict(set)
+    report = []
+    for _, block, actual in ranked:
+        available = [(p, n) for p, n in actual
+                     if covered[p].isdisjoint(range(n, n + len(block)))]
+        if len(available) < 3:
+            continue
+        for p, n in available:
+            covered[p].update(range(n, n + len(block)))
+        report.append({"matches": len(available), "pattern": block,
+                       "examples": [f"{p}:{n + 1}" for p, n in available[:3]]})
+        if len(report) == limit:
+            break
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("scan", "apply"))
+    parser.add_argument("paths", nargs="*", type=Path, default=[Path(".")])
+    parser.add_argument("--encoding", help="measure with a tiktoken encoding (default: UTF-8 bytes)")
+    parser.add_argument("--discover", type=int, default=0, metavar="N", help="show up to N recurring instruction templates")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--diff", action="store_true")
+    parser.add_argument("--verify", action="store_true", help="assemble and compare candidates during a read-only scan")
+    parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
+    args = parser.parse_intermixed_args()
+    measure = lambda s: len(s.encode())
+    if args.encoding:
+        import tiktoken
+        enc = tiktoken.get_encoding(args.encoding)
+        measure = lambda s: len(enc.encode_ordinary(s))
+    paths = sorted({p.absolute() for p in source_files(args.paths)
+                    if p.is_file() and not p.is_symlink() and p.suffix in SUFFIXES})
+    rules = tuple(templates())
+    patterns = defaultdict(list) if args.discover > 0 else None
+    plans = []
+    skipped = []
+    for path in paths:
+        try:
+            before = path.read_bytes().decode()
+        except UnicodeDecodeError:
+            skipped.append(str(path))
+            continue
+        if "\0" in before:
+            skipped.append(str(path))
+            continue
+        after, edits = rewrite(before, rules, measure, patterns, path)
+        if before != after:
+            plans.append((path, project_root(path), before, after, edits))
+    verified = set()
+    failures = {}
+    if args.verify or args.mode == "apply":
+        for plan in plans:
+            try:
+                verify(plan, "as", "objcopy", [p.resolve() for p in args.includes])
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                if args.mode == "apply":
+                    raise
+                failures[str(plan[0])] = str(error)
+            else:
+                verified.add(plan[0])
+    if args.mode == "apply":
+        for path, _, before, _, _ in plans:
+            if path.is_symlink() or path.read_bytes() != before.encode():
+                raise ValueError(f"{path}: changed during verification")
+        for path, _, before, after, _ in plans:
+            write_file(path, before, after)
+    results = []
+    for path, root, before, after, edits in plans:
+        row = {"path": str(path), "project": str(root), "saved": measure(before) - measure(after),
+               "verified": path in verified,
+               "rules": dict(Counter(e.rule for e in edits))}
+        if args.diff:
+            row["diff"] = "".join(difflib.unified_diff(
+                before.splitlines(keepends=True), after.splitlines(keepends=True),
+                fromfile=str(path), tofile=str(path)))
+        results.append(row)
+    definitions = {e.header for _, _, _, _, edits in plans for e in edits}
+    definition_cost = sum(measure((LIBRARY / name).read_text()) for name in definitions)
+    report = {"mode": args.mode, "unit": args.encoding or "bytes", "files_scanned": len(paths) - len(skipped),
+              "skipped": skipped, "saved": sum(r["saved"] for r in results), "files": results,
+              "definition_cost": definition_cost, "verified_saved": sum(r["saved"] for r in results if r["verified"]),
+              "verification_errors": failures,
+              "discovered": summary(patterns, args.discover) if patterns is not None else []}
+    if args.json:
+        print(json.dumps(report, ensure_ascii=True, indent=2))
+    else:
+        for row in results:
+            print(f'{row["path"]}: -{row["saved"]} {report["unit"]} {row["rules"]}')
+            if args.diff:
+                print(row["diff"], end="")
+        print(f'{args.mode}: {report["files_scanned"]} files, {len(results)} candidates, {report["saved"]} {report["unit"]} saved')
+        if args.verify or args.mode == "apply":
+            print(f'{len(verified)} verified files, {report["verified_saved"]} {report["unit"]} saved')
+        for failure in failures.values():
+            print(failure, file=sys.stderr)
+        for item in report["discovered"]:
+            print(f'{item["matches"]}x ' + " / ".join(item["pattern"]))
+            print("  " + ", ".join(item["examples"]))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, ImportError, subprocess.SubprocessError) as error:
+        print(f"gas-macro: {error}", file=sys.stderr)
+        sys.exit(1)

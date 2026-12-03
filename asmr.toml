@@ -12,3 +12,6 @@ repository = "https://github.com/asmrsh/gas-macros"
 description = "GNU assembler macros for x86-64 ELF declarations, constants and fixed-width NOPs"
 
 [dependencies]
+
+[tasks]
+macro = "./bin/gas-macro"
