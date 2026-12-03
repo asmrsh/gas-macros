@@ -8,4 +8,13 @@
     .endr
 .endm
 
+# Define consecutive values starting at first, in the supplied order.
+.macro gas_enum prefix, first, names:vararg
+    .set .Lgas_enum_\@, \first
+    .irp name, \names
+        .equ \prefix\()\name, .Lgas_enum_\@
+        .set .Lgas_enum_\@, .Lgas_enum_\@ + 1
+    .endr
+.endm
+
 .endif

@@ -1,6 +1,6 @@
 [package]
 name = "gas-macros"
-version = "0.1.0"
+version = "0.1.1"
 kind = "lib"
 arch = ["x86_64"]
 os = ["linux"]
@@ -9,6 +9,6 @@ assembler = "gas"
 symbol_prefix = "gas_"
 license = "MIT"
 repository = "https://github.com/asmrsh/gas-macros"
-description = "GNU assembler macros for shared x86-64 ELF declarations"
+description = "GNU assembler macros for x86-64 ELF declarations, constants and fixed-width NOPs"
 
 [dependencies]
