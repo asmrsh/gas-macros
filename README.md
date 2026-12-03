@@ -28,12 +28,14 @@ example:
 Run the CLI from this checkout with Python 3, Git and GNU binutils. It scans GNU as `.s` and `.inc` files. The optional `--encoding` flag uses `tiktoken`. Without it, the tool measures UTF-8 bytes.
 
 ```sh
-asmr task macro scan ../asmr ../std --encoding o200k_base --discover 10
-asmr task macro scan ../example/src/main.s --verify --diff
-asmr task macro apply ../example/src/main.s
+./bin/gas-macro scan ../asmr ../std --encoding o200k_base --discover 10
+./bin/gas-macro scan ../example/src/main.s --verify --diff
+./bin/gas-macro apply ../example/src/main.s
 ```
 
 Use `scan` for read-only suggestions. `--discover` reports repeated instruction sequences and sample locations for future macros. `--json` reports per-file savings, the cost of reading the referenced macro definitions once, and verification results when requested.
+
+On ASMR builds with task support, `asmr task macro` is also available from this checkout.
 
 `apply` assembles both versions of each candidate and compares the ELF objects after removing the macro headers' private include-guard symbols. It writes files after every candidate in the invocation passes. Add `gas-macros` as a project dependency and run `asmr sync` before applying. The CLI uses each project's `include` and `.asmr/include` directories. Pass `-I` for additional include paths. The comparison uses standalone x86-64 GNU as assembly, so also run the project's normal build and tests after editing a public header.
 
