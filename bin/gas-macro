@@ -69,10 +69,15 @@ def source_files(paths):
 def whitespace_pattern(text):
     pattern = []
     bound = set()
-    for part in re.split(r"(\\[a-zA-Z_]\w*|\s+|,)", text.strip()):
-        if part.startswith("\\"):
-            name = part[1:]
-            pattern.append(rf"(?P<{name}>{SYMBOL})" if name not in bound else rf"(?P={name})")
+    pieces = r'("\\[a-zA-Z_]\w*"|\\[a-zA-Z_]\w*|\\\(\)|\s+|,)'
+    for part in re.split(pieces, text.strip()):
+        if part == r"\()":
+            continue
+        if part.startswith(('"\\', "\\")):
+            quoted = part.startswith('"')
+            name = part[2:-1] if quoted else part[1:]
+            operand = r'"(?:[^"\\]|\\.)*"' if quoted else SYMBOL
+            pattern.append(rf"(?P<{name}>{operand})" if name not in bound else rf"(?P={name})")
             bound.add(name)
         elif part == ",":
             pattern.append(r"\s*,\s*")
@@ -100,7 +105,7 @@ def templates():
                 raise ValueError(f"{path}:{i + 1}: template must have a linear, nonempty body")
             body = [whitespace_pattern(s) for s in statements]
             if set(args) != {name for pattern in body for name in pattern.groupindex}:
-                raise ValueError(f"{path}:{i + 1}: template operands must be simple symbol parameters")
+                raise ValueError(f"{path}:{i + 1}: template operands must be simple symbol or quoted string parameters")
             yield declaration[1], args, body, path.name
 
 

@@ -67,6 +67,21 @@ class MacroCLI(unittest.TestCase):
         self.assertIn(".globl demo_one\ndemo_one:", output)
         self.assertEqual(self.cli("scan")["files"], [])
 
+    def test_text_templates_preserve_quoted_bytes_and_length(self):
+        self.file.write_text(r"""
+.section .rodata
+msg:
+    .ascii "a,b\n\"quoted\""
+.equ msg_len, . - msg
+other:
+    .asciz "with NUL"
+.equ other_len, . - other
+""".lstrip())
+        result = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(result["files"][0]["rules"], {"gas_ascii_len": 1, "gas_asciz_len": 1})
+        self.assertIn(r'gas_ascii_len msg, "a,b\n\"quoted\""', self.file.read_text())
+        self.assertEqual(self.cli("scan")["files"], [])
+
     def test_wrong_macro_preserves_source(self):
         headers = self.root / "include" / "gas-macros"
         headers.mkdir(parents=True)

@@ -23,6 +23,23 @@ example:
 
 `gas_enum prefix, first, NAME, ...` gives consecutive values to a list of names. For fixed-size padding, `gas-macros/nop.inc` provides `gas_nop5` and `gas_nop8`, each emitting one x86 NOP of the stated size.
 
+The macros in `gas-macros/text.inc` define a string label and its byte length
+(`label_len`) in the current section. `gas_asciz_len` includes the terminating
+NUL in that length.
+
+```asm
+.include "gas-macros/text.inc"
+.section .rodata
+gas_ascii_len message, "hello\n"
+gas_asciz_len program, "demo"
+```
+
+`gas-macros/stack.inc` provides `gas_push r12, r13, r14` and
+`gas_pop r14, r13, r12`. Both execute their operands in the given order.
+Use explicit stack instructions in code checked by a version of `asff`
+that reads GAS source without expanding macros. The automatic replacement
+tool takes this into account by leaving stack sequences explicit.
+
 ## Find and apply macros
 
 Run the CLI from this checkout with Python 3, Git and GNU binutils. It scans GNU as `.s` and `.inc` files. The optional `--encoding` flag uses `tiktoken`. Without it, the tool measures UTF-8 bytes.
@@ -39,4 +56,4 @@ On ASMR builds with task support, `asmr task macro` is also available from this 
 
 `apply` assembles both versions of each candidate and compares the ELF objects after removing the macro headers' private include-guard symbols. It writes files after every candidate in the invocation passes. Add `gas-macros` as a project dependency and run `asmr sync` before applying. The CLI uses each project's `include` and `.asmr/include` directories. Pass `-I` for additional include paths. The comparison uses standalone x86-64 GNU as assembly, so also run the project's normal build and tests after editing a public header.
 
-To teach the CLI a new linear template, put `# gas-macro: match` directly above its GAS `.macro` in `include/gas-macros/`. The CLI matches the macro body itself and requires repeated symbol parameters to agree. Constant batches use the `gas_equ` and `gas_enum` rules. Macro definitions, repeat bodies and conditional branches are opaque during scanning, except for a header's outer include guard.
+To teach the CLI a new linear template, put `# gas-macro: match` directly above its GAS `.macro` in `include/gas-macros/`. The CLI matches the macro body itself and requires repeated symbol parameters to agree. A quoted parameter in the macro body matches one quoted GAS string. Constant batches use the `gas_equ` and `gas_enum` rules. Macro definitions, repeat bodies and conditional branches are opaque during scanning, except for a header's outer include guard.
