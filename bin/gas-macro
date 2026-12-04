@@ -51,7 +51,7 @@ WS_BRANCHES = {
 STACK = re.compile(r"(pushq|popq)\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))")
 ARG_MOVE = re.compile(r"movq\s+%(rdi|rsi|rdx|rcx|r8|r9)\s*,\s*%(r(?:ax|bx|cx|dx|si|di|sp|bp|[89]|1[0-5]))")
 CLEAR_QWORD = re.compile(rf"movq\s+\$0\s*,\s*((?:{IMMEDIATE})?\({REGISTER}\))")
-ASCIZ_LABEL = re.compile(rf'({SYMBOL}):\s*\.asciz\s+"(%?)([A-Za-z_][A-Za-z0-9_]*)"')
+ASCIZ_LABEL = re.compile(rf'({SYMBOL}):\s*\.asciz\s+"([%.]?)([A-Za-z_][A-Za-z0-9_]*)"')
 ARG_REGISTERS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 RIP = re.compile(rf"{SYMBOL}(?=\(%rip\))")
 GPR_VARIANTS = (
