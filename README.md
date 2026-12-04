@@ -291,6 +291,10 @@ The development version exposes the generated-code macros through
 provides `gas_cfi_push`, `gas_cfi_pop`, `gas_cfi_save` and `gas_cfi_offsets`
 for call-frame information. The CLI embeds these same definitions when
 rewriting standalone generated files.
+Use `--shared-compiler-macros` to replace those embedded definitions in
+standalone `.s` files with identical installed sparse exports. The scanner
+checks the lock digest, keeps the original definition position and preserves
+any `.purgem` directives.
 Use `--min-instructions 2` to include pairs, or raise the minimum up to five.
 Add `--vary-targets` to group local branch targets such as `.Ldone` and `1f`.
 Within one pattern, repeated targets share a placeholder and distinct targets

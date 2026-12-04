@@ -73,6 +73,41 @@ class MacroCLI(unittest.TestCase):
         self.assertIn(other, output)
         self.assertEqual(self.cli("scan", "--cfi-runs")["files"], [])
 
+    def test_exact_locked_compiler_definition_replaces_local_copy(self):
+        self.file = self.file.with_suffix(".s")
+        body = (HEADERS / "gas-macros/cfi.inc").read_text().split(".macro gas_cfi_push", 1)[1].split(".endm", 1)[0]
+        definition = ".macro gas_cfi_push" + body + ".endm\n"
+        source = definition + (".text\n.globl fixture\nfixture:\n    .cfi_startproc\n"
+                               "    gas_cfi_push 16, r12, r13\n    popq %r13\n    popq %r12\n"
+                               "    ret\n    .cfi_endproc\n.purgem gas_cfi_push\n")
+        self.file.write_text(source)
+        flags = ("--shared-compiler-macros", "--only-rule", "shared_compiler_macros")
+        self.assertEqual(self.cli("scan", *flags)["files"], [])
+        name = "gas-macros/gas_cfi_push"
+        include = f"asmr-reuse/{name}.inc"
+        header = self.root / ".asmr/include" / include
+        header.parent.mkdir(parents=True)
+        guard = "ASMR_REUSE_" + hashlib.sha256(b"gas-macros::gas_cfi_push").hexdigest()[:24]
+        manifest = self.root / "asmr.reuse.lock"
+
+        def install_locked(text):
+            header.write_text(text)
+            manifest.write_text(json.dumps({"files": [{"kind": "inc", "name": name,
+                                                        "sha256": hashlib.sha256(text.encode()).hexdigest()}]}))
+
+        wrapped = f".ifndef {guard}\n.equ {guard}, 1\n{definition}.endif\n"
+        install_locked(wrapped.replace("pushq", "popq"))
+        self.assertEqual(self.cli("scan", *flags)["files"], [])
+        install_locked(wrapped)
+        header.write_text(wrapped + "# not the locked file\n")
+        self.assertIn("does not match asmr.reuse.lock", self.cli("apply", *flags, succeeds=False))
+        self.assertEqual(self.file.read_text(), source)
+        install_locked(wrapped)
+        result, = self.cli("apply", *flags)["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["used_sparse_exports"], ["gas-macros::gas_cfi_push"])
+        self.assertEqual(self.file.read_text(), source.replace(definition, f'.include "{include}"\n'))
+
     def test_cfi_stack_uses_one_unwind_directive_after_each_move(self):
         pair = ("    pushq %rbx\n    .cfi_def_cfa_offset 16\n"
                 "    pushq %r12\n    .cfi_def_cfa_offset 24\n"

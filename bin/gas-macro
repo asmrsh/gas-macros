@@ -129,6 +129,7 @@ class Edit:
     rule: str
     required_export: str | None = None
     sparse_export: str | None = None
+    import_here: bool = False
 
 
 @dataclass(frozen=True)
@@ -1011,6 +1012,33 @@ def group_local_macros(lines, insert, newline, measure, rule, groups):
     return Edit(insert, end, "".join(result), None, rule)
 
 
+def shared_compiler_edits(lines, newline, shared_header):
+    families = {name: "compiler.inc" for name in ("gas_rust_section", "gas_rust_size")}
+    families.update({f"gas_cfi_{op}": "cfi.inc" for op in ("save", "offsets", "push", "pop")})
+    depth = 0
+    declaration = re.compile(r"\.macro\s+([^\s]+)")
+    for start, line in enumerate(lines):
+        statement = line.strip()
+        if depth == 0 and (match := declaration.match(statement)) and match[1] in families:
+            name = match[1]
+            macro = compiler_macro(families[name], name)
+            body = macro.splitlines()
+            end = start + len(body)
+            if ([line.rstrip("\r\n") for line in lines[start:end]] == body
+                    and len(matching_declarations(lines, name)) == 1):
+                export = f"gas-macros::{name}"
+                header = f"{SPARSE_PREFIX}gas-macros/{name}.inc"
+                guard = sparse_guard(header)
+                expected = f".ifndef {guard}\n.equ {guard}, 1\n{macro}.endif\n"
+                if shared_header(header) == expected:
+                    yield Edit(start, end, f'.include "{header}"{newline}', header,
+                               "shared_compiler_macros", sparse_export=export, import_here=True)
+        if OPEN.match(statement):
+            depth += 1
+        elif CLOSE.match(statement):
+            depth = max(0, depth - 1)
+
+
 def select_intervals(candidates):
     """Choose the highest total savings among non-overlapping source ranges."""
     ordered = sorted(candidates, key=lambda item: (item[1].end, item[1].start, item[1].rule))
@@ -1081,7 +1109,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             vary_targets=False, min_instructions=3, unmatched=False, only_rules=(), suggest_imports=False,
             globals_list=False, vary_immediates=False, context_includes=None, include_groups=(),
             rust_call_aliases=False, rust_declarations=False, data_runs=False, cfi_runs=False,
-            repeat_data=False):
+            repeat_data=False, shared_header=None):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -1192,7 +1220,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             result[edit.start:edit.end] = [edit.text]
         headers = {
             f"{SPARSE_PREFIX}{e.required_export.replace('::', '/')}.inc" if e.required_export else e.header
-            for e in edits if e.header is not None
+            for e in edits if e.header is not None and not e.import_here
         }
         for header, members in include_groups:
             if members <= headers:
@@ -1203,6 +1231,11 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
 
     newline = "\r\n" if "\r\n" in src and "\n" not in src.replace("\r\n", "") else "\n"
     candidates = defaultdict(list)
+    if shared_header is not None and (not only_rules or "shared_compiler_macros" in only_rules):
+        for edit in shared_compiler_edits(lines, newline, shared_header):
+            saving = measure("".join(lines[edit.start:edit.end])) - measure(edit.text)
+            if saving > 0:
+                candidates[edit.header].append((saving, edit))
     if not only_rules or "projected_include_list" in only_rules:
         for header, members in include_groups:
             width = len(members)
@@ -1898,6 +1931,8 @@ def main():
                         help="shorten repeated direct calls to local Rust symbols with GAS aliases")
     parser.add_argument("--rust-declarations", action="store_true",
                         help="group repeated compiler function section, type and size declarations with GAS macros")
+    parser.add_argument("--shared-compiler-macros", action="store_true",
+                        help="replace identical compiler macros in .s files with verified locked sparse includes")
     parser.add_argument("--cases", action="store_true", help="group equality branches that jump to different targets")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     callers = parser.add_mutually_exclusive_group()
@@ -2046,6 +2081,11 @@ def main():
     def definition_group(root, header):
         return definitions_for({header}, root, project_includes(root)[0], extra)
 
+    @cache
+    def shared_source(root, header):
+        sparse = project_includes(root)[0]
+        return locked_source(root, header, sparse, extra) if header in sparse else None
+
     context_headers = defaultdict(set)
     for path in paths:
         if path in dirty:
@@ -2087,7 +2127,9 @@ def main():
                                        context_includes=context_headers[root], include_groups=include_groups(root),
                                        rust_call_aliases=args.rust_call_aliases,
                                        rust_declarations=args.rust_declarations, data_runs=args.data_runs,
-                                       cfi_runs=args.cfi_runs, repeat_data=args.repeat_data)
+                                       cfi_runs=args.cfi_runs, repeat_data=args.repeat_data,
+                                       shared_header=(lambda header: shared_source(root, header))
+                                       if args.shared_compiler_macros and path.suffix == ".s" else None)
         if before != after and not (args.skip_failed and str(path) in failures):
             if args.skip_failed and args.net_positive:
                 try:
