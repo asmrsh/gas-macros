@@ -337,6 +337,23 @@ other:
         self.assertIn("gas_clear_qwords " + ", ".join(["counter(%rip), -8(%rsp), (%rdi)"] * 3), output)
         self.assertEqual(self.cli("scan", "--clear")["files"], [])
 
+    def test_index_address_templates_preserve_registers_and_instructions(self):
+        in_place = "    shlq $5, %rax\n    leaq table(%rip), %rdx\n    addq %rax, %rdx\n"
+        copied = "    movq %r12, %rax\n" + in_place
+        unrelated = in_place.replace("addq %rax", "addq %rcx")
+        self.file.write_text(
+            ".bss\ntable: .space 64\n.text\n"
+            + "1:\n" + in_place + "2:\n" + copied + "3:\n" + unrelated + "    ret\n"
+        )
+        report = self.cli("apply", "-I", HEADERS)
+        self.assertGreater(report["verified_saved"], 0)
+        self.assertEqual(report["files"][0]["rules"], {"gas_index_addr": 1, "gas_index_addr_copy": 1})
+        output = self.file.read_text()
+        self.assertIn("gas_index_addr table, $5, %rax, %rdx", output)
+        self.assertIn("gas_index_addr_copy table, $5, %r12, %rax, %rdx", output)
+        self.assertIn(unrelated, output)
+        self.assertEqual(self.cli("scan")["files"], [])
+
     def test_argument_copies_preserve_order_and_register_count(self):
         sources = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
         groups = (("rsi", "rdi"), ("r12", "r13", "r14"), ("rbx", "r12", "r13", "r14"),

@@ -52,6 +52,13 @@ It stores a zero qword at each address in order and preserves registers and
 flags. Pass `--clear` to scan or apply verified replacements for consecutive
 zero stores to RIP-relative and single-register addresses.
 
+In 0.1.10, `gas-macros/address.inc` provides
+`gas_index_addr table, $5, %rax, %rdx` for a RIP-relative table with 32-byte
+entries. It scales the index in place and leaves the element address in
+`%rdx`. Use `gas_index_addr_copy table, $5, %r12, %rax, %rdx` to preserve
+the index. Pass distinct registers. Both forms set flags with the final
+addition, and the scanner matches their instruction sequences automatically.
+
 `gas-macros/mmap.inc` provides `gas_mmap_rw length` for a private anonymous
 read/write mapping on Linux x86-64. Pass a byte length such as `$4096` or
 `%rbx`. The operand must be independent of `%rax` and `%rdi`. Check the raw

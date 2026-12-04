@@ -169,12 +169,15 @@ def linear_template(lines, start, header):
 
 
 def templates():
-    # The comment opts a linear macro into matching against its actual GAS body.
+    # The marker opts a linear macro into matching against its actual GAS body.
     for path in sorted(LIBRARY.glob("*.inc")):
         lines = path.read_text().splitlines()
         for i, line in enumerate(lines[:-1]):
             if line.strip() == "# gas-macro: match":
-                yield linear_template(lines, i + 1, f"gas-macros/{path.name}")
+                declaration = i + 1
+                if lines[declaration].lstrip().startswith("# asmr-api:") and declaration + 1 < len(lines):
+                    declaration += 1
+                yield linear_template(lines, declaration, f"gas-macros/{path.name}")
 
 
 def matching_declarations(lines, macro):
