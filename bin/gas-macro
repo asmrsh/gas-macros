@@ -2141,7 +2141,15 @@ def main():
             plans.append((path, root, before, after, edits))
             if args.net_positive or args.suggest_imports:
                 renderers[path] = render
-    relevant_headers = {edit.header for plan in plans for edit in plan[4] if edit.header}
+    candidate_headers = {(root, edit.header) for _, root, _, _, edits in plans for edit in edits
+                         if edit.header and not edit.required_export}
+    relevant_headers = {header for _, header in candidate_headers}
+    for root, header in candidate_headers:
+        try:
+            relevant_headers.update(definition_group(root, header))
+        except (OSError, ValueError):
+            # Selection and verification still handle unresolved definitions.
+            continue
     already_included = set()
     for root, headers in context_headers.items():
         for header in headers & relevant_headers:

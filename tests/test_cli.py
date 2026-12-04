@@ -1063,6 +1063,21 @@ other: .asciz "with NUL"
         self.assertIn('.include "asmr-reuse/gas-macros/gas_je_space_tab.inc"', output)
         self.assertIn(padding, output)
 
+        wrapper = 'asmr-reuse/gas-macros/gas_je_space_tab.inc'
+        provider = 'asmr-reuse/gas-macros/gas_je_any.inc'
+        wrapper_cost = (headers / 'gas_je_space_tab.inc').stat().st_size
+        per_branch = len(branch) - len('    gas_je_space_tab b, %al, 1f\n    nop\n')
+        repeats = (wrapper_cost + len(f'.include "{wrapper}"\n')) // per_branch + 1
+        self.file.write_text('.text\n' + branch * repeats + '1:\n    ret\n')
+        flags = ('--net-positive', '--only-rule', 'gas_je_space_tab', '-I', HEADERS)
+        self.assertEqual(self.cli('scan', *flags)['files'], [])
+        context = self.root / 'context.inc'
+        context.write_text(f'.include "{provider}"\n')
+        report = self.cli('apply', context, *flags)
+        self.assertEqual(report['files'][0]['rules'], {'gas_je_space_tab': repeats})
+        self.assertEqual(report['verified_definition_cost'], wrapper_cost)
+        self.assertGreater(report['verified_net_saved'], 0)
+
         self.file.write_text(original)
         (headers / "gas_je_any.inc").write_text(".error \"must not reach the assembler\"\n")
         error = self.cli("apply", "-I", HEADERS, succeeds=False)
