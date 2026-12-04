@@ -68,6 +68,36 @@ class MacroCLI(unittest.TestCase):
         self.assertIn(".globl demo_one\ndemo_one:", output)
         self.assertEqual(self.cli("scan")["files"], [])
 
+    def test_overlapping_constant_batches_preserve_long_runs(self):
+        values = [1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 11, 12, 13, 14, 15, 16, 17]
+        self.file.write_text("".join(f".equ PREFIX_{chr(65 + i)}, {value}\n" for i, value in enumerate(values)))
+        result = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(result["files"][0]["rules"], {"gas_equ": 1, "gas_enum": 2})
+        self.assertEqual(self.file.read_text(), (
+            '.include "gas-macros/equ.inc"\n'
+            'gas_equ PREFIX_, "A, 1", "B, 2", "C, 5"\n'
+            'gas_enum PREFIX_, 6, D, E, F, G, H, I, J, K\n'
+            'gas_enum PREFIX_, 11, L, M, N, O, P, Q, R\n'
+        ))
+
+    def test_larger_locked_template_wins_an_overlap(self):
+        source = ("    movq %rdi, %rax\n    addq $7, %rax\n"
+                  "    addq $8, %rax\n    addq $9, %rax\n")
+        candidates = {"demo/a_pair": "".join(source.splitlines(keepends=True)[:2]), "demo/z_full": source}
+        files = []
+        for export, body in candidates.items():
+            header = self.root / ".asmr/include/asmr-reuse" / (export + ".inc")
+            header.parent.mkdir(parents=True, exist_ok=True)
+            data = f".macro {header.stem}\n{body}.endm\n".encode()
+            header.write_bytes(data)
+            files.append({"kind": "inc", "name": export, "sha256": hashlib.sha256(data).hexdigest()})
+        (self.root / "asmr.reuse.lock").write_text(json.dumps({"files": files}))
+        self.file.write_text(".text\n" + source * 5 + "    ret\n")
+        report = self.cli("apply", "--locked")
+        self.assertEqual(report["files"][0]["rules"], {"z_full": 5})
+        self.assertNotIn("a_pair", self.file.read_text())
+        self.assertEqual(report["verified_saved"], report["saved"])
+
     def test_stack_rewrite_keeps_register_order_and_labels(self):
         self.file.write_text("""
 .text

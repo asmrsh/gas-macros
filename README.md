@@ -99,6 +99,8 @@ Run the CLI from this checkout with Python 3, Git and GNU binutils. It scans GNU
 ```
 
 Use `scan` for read-only suggestions. `--discover` reports repeated instruction sequences and sample locations for future macros. `--json` reports per-file savings, the cost of reading the referenced macro definitions once, and verification results when requested.
+The scanner ranks candidate macro includes by measured savings with their
+import cost and chooses non-overlapping substitutions within each group.
 Add `--vary-registers` to find sequences that use different general-purpose
 registers. A placeholder such as `%<r1:32>` means the 32-bit operand of register
 slot 1. The 64-bit operand in that family uses the same slot number.

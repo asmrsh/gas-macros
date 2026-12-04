@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Find and verify repeatable GNU as macro substitutions."""
 import argparse
+from bisect import bisect_right
 from collections import Counter, defaultdict
 import difflib
 from functools import cache
@@ -380,6 +381,33 @@ def saved_arguments(lines, start):
         yield len(destinations), "gas_save_args " + ", ".join(destinations), "gas_save_args"
 
 
+def select_intervals(candidates):
+    """Choose the highest total savings among non-overlapping source ranges."""
+    ordered = sorted(candidates, key=lambda item: (item[1].end, item[1].start, item[1].rule))
+    ends = [edit.end for _, edit in ordered]
+    savings = [0]
+    jumps = []
+    for i, (delta, edit) in enumerate(ordered):
+        previous = bisect_right(ends, edit.start, 0, i)
+        if savings[previous] + delta > savings[-1]:
+            savings.append(savings[previous] + delta)
+            jumps.append(previous)
+        else:
+            savings.append(savings[-1])
+            jumps.append(None)
+    chosen = []
+    index = len(ordered)
+    while index:
+        step = jumps[index - 1]
+        if step is None:
+            index -= 1
+        else:
+            chosen.append(ordered[index - 1][1])
+            index = step
+    chosen.reverse()
+    return chosen
+
+
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
             sparse=None, gas_sparse=False, whole=False, vary_registers=False):
     lines = src.splitlines(keepends=True)
@@ -447,11 +475,8 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         return "".join(result)
 
     newline = "\r\n" if "\r\n" in src and "\n" not in src.replace("\r\n", "") else "\n"
-    selected = []
-    covered = set()
-    for header, matches in sorted(groups.items()):
-        best = {}
-        # Consider each contiguous prefix and choose the largest local token saving.
+    candidates = defaultdict(list)
+    for header, matches in groups.items():
         for start, size, replacement, rule in matches:
             include = header
             locked = f"{SPARSE_PREFIX}gas-macros/{rule}.inc"
@@ -461,8 +486,6 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                 elif not whole:
                     continue
             end = start + size
-            if not covered.isdisjoint(range(start, end)):
-                continue
             indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())]
             ending = newline if lines[end - 1].endswith("\n") else ""
             comments = []
@@ -474,16 +497,27 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                             comments.append(f"# %{register} = {note}")
             text = newline.join(indent + line for line in (*comments, replacement)) + ending
             delta = measure("".join(lines[start:end])) - measure(text)
-            if delta > 0 and (start not in best or delta > best[start][0]):
-                best[start] = delta, Edit(start, end, text, include, rule)
-        extra = []
-        end = -1
-        for i, (_, edit) in sorted(best.items()):
-            if i >= end:
-                extra.append(edit)
-                end = edit.end
-        if extra and measure(render(selected + extra)) < measure(render(selected)):
+            if delta > 0:
+                candidates[include].append((delta, Edit(start, end, text, include, rule)))
+
+    # Compare each group's isolated savings including its one-time import.
+    # Recompute its best spans after higher-saving groups claim their ranges.
+    initial_cost = measure(src)
+    ranked = []
+    for header, choices in candidates.items():
+        edits = select_intervals(choices)
+        ranked.append((initial_cost - measure(render(edits)), header, edits))
+    selected = []
+    covered = set()
+    cost = initial_cost
+    for _, header, extra in sorted(ranked, key=lambda row: (-row[0], row[1])):
+        if any(not covered.isdisjoint(range(edit.start, edit.end)) for edit in extra):
+            extra = select_intervals(candidate for candidate in candidates[header]
+                                     if covered.isdisjoint(range(candidate[1].start, candidate[1].end)))
+        proposed = measure(render(selected + extra)) if extra else cost
+        if proposed < cost:
             selected.extend(extra)
+            cost = proposed
             for edit in extra:
                 covered.update(range(edit.start, edit.end))
     return render(selected), selected
