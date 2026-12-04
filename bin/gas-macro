@@ -15,7 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 LIBRARY = Path(__file__).resolve().parents[1] / "include" / "gas-macros"
 SUFFIXES = {".s", ".inc"}
@@ -24,6 +24,7 @@ SYMBOL = r"[A-Za-z_.$][A-Za-z0-9_.$]*"
 PARAMETER = r"[A-Za-z_][A-Za-z0-9_]*"
 PARAM_DECL = re.compile(rf"({PARAMETER})(?::req|=([.$%A-Za-z0-9_+-]*))?")
 PARAM_USE = re.compile(rf'\\({PARAMETER})|"\\({PARAMETER})"')
+REPEAT_DECL = re.compile(rf"\.irp\s+({PARAMETER})\s*,\s*\\({PARAMETER})")
 INLINE_LABEL = re.compile(rf"((?:{SYMBOL}|[0-9]+|\\{PARAMETER}):)[ \t]*(\S.*)")
 LENGTH_EQU = re.compile(rf"(\.equ\s+[^,]+,)\s*\.\s*-\s*({SYMBOL}|\\{PARAMETER})")
 INTEGER = r"[+-]?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)"
@@ -94,6 +95,15 @@ class Edit:
     rule: str
 
 
+@dataclass(frozen=True)
+class Template:
+    name: str
+    args: list
+    body: list
+    header: str | None
+    repeat: str | None
+
+
 def git(root, *args):
     return subprocess.run(["git", "-C", root, *args], capture_output=True, check=False)
 
@@ -155,13 +165,16 @@ def whitespace_pattern(text, constants):
     operand = BRANCH_TARGET if text.split(None, 1)[0] in DIRECT_BRANCHES else (OPERAND if instruction else SYMBOL)
     immediates = rf"|{TEMPLATE_IMMEDIATE}(?=\s*(?:,|$))" if instruction else ""
     pieces = rf'("\\[a-zA-Z_]\w*"|"(?:[^"\\]|\\.)*"|\\[a-zA-Z_]\w*|\\\(\)|\s+|,{immediates})'
-    for part in re.split(pieces, text):
+    parts = re.split(pieces, text)
+    for index, part in enumerate(parts):
         if part == r"\()":
             continue
         if match := PARAM_USE.fullmatch(part):
             quoted = match[2] is not None
             name = match[2] if quoted else match[1]
             argument = r'"(?:[^"\\]|\\.)*"' if quoted else operand
+            if not quoted and index and parts[index - 1].endswith("$"):
+                argument = rf"(?:{IMMEDIATE}|{CHAR_IMMEDIATE}|{EXPRESSION})"
             pattern.append(rf"(?P<{name}>{argument})" if name not in bound else rf"(?P={name})")
             bound.add(name)
         elif re.fullmatch(TEMPLATE_IMMEDIATE, part) and (
@@ -220,15 +233,22 @@ def sparse_constants(header, source):
     return constants
 
 
-def linear_template(lines, start, header):
+def macro_template(lines, start, header):
     declaration = lines[start].split(None, 2)
     if len(declaration) < 2 or declaration[0] != ".macro":
         raise ValueError(f"{header}: expected .macro declaration")
     end = next((i for i in range(start + 1, len(lines)) if lines[i].strip() == ".endm"), len(lines))
     statements = lines[start + 1:end]
+    parameters = re.split(r"[,\s]+", declaration[2].strip()) if len(declaration) == 3 else []
+    repeat = None
+    if statements and (iteration := REPEAT_DECL.fullmatch(statements[0].strip())):
+        repeat, values = iteration.groups()
+        if statements[-1].strip() != ".endr" or not parameters or parameters[-1] != f"{values}:vararg":
+            raise ValueError(f"{header}: .irp must iterate over the last variadic argument")
+        statements = statements[1:-1]
+        parameters.pop()
     if end == len(lines) or not statements or any(OPEN.match(s.strip()) or not s.strip() for s in statements):
         raise ValueError(f"{header}: template must have a linear, nonempty body")
-    parameters = re.split(r"[,\s]+", declaration[2].strip()) if len(declaration) == 3 else []
     args = []
     for parameter in parameters:
         if (match := PARAM_DECL.fullmatch(parameter)) is None:
@@ -237,9 +257,10 @@ def linear_template(lines, start, header):
     constants = sparse_constants(header, "\n".join(lines) + "\n")
     body = [whitespace_pattern(part, constants) for s in statements for part in split_statements(s.strip())]
     captured = {name for pattern, fixed in body for name in pattern.groupindex if name not in fixed}
-    if len(args) != len(captured) or {name for name, _ in args} != captured:
+    names = [name for name, _ in args] + ([repeat] if repeat else [])
+    if len(names) != len(captured) or set(names) != captured:
         raise ValueError(f"{header}: template arguments must be simple operands or quoted strings")
-    return declaration[1], args, body, header
+    return Template(declaration[1], args, body, header, repeat)
 
 
 def split_statements(line):
@@ -260,7 +281,7 @@ def canonical_branch(line):
 
 
 def templates():
-    # The marker opts a linear macro into matching against its actual GAS body.
+    # The marker opts a macro into matching against its actual GAS body.
     for path in sorted(LIBRARY.glob("*.inc")):
         lines = path.read_text().splitlines()
         for i, line in enumerate(lines[:-1]):
@@ -268,7 +289,7 @@ def templates():
                 declaration = i + 1
                 if lines[declaration].lstrip().startswith("# asmr-api:") and declaration + 1 < len(lines):
                     declaration += 1
-                yield linear_template(lines, declaration, f"gas-macros/{path.name}")
+                yield macro_template(lines, declaration, f"gas-macros/{path.name}")
 
 
 def matching_declarations(lines, macro):
@@ -293,7 +314,7 @@ def locked_templates(specs, root, headers, extra):
         starts = matching_declarations(lines, macro)
         if len(starts) != 1:
             raise ValueError(f"{spec}: locked export must define one matching GAS macro")
-        yield linear_template(lines, starts[0], header)
+        yield macro_template(lines, starts[0], header)
 
 
 def discover_locked_templates(root, headers, extra, excluded):
@@ -309,7 +330,7 @@ def discover_locked_templates(root, headers, extra, excluded):
     for matches in candidates.values():
         if len(matches) == 1:
             try:
-                yield linear_template(*matches[0])
+                yield macro_template(*matches[0])
             except ValueError:
                 continue
 
@@ -356,11 +377,11 @@ def local_templates(lines, path, read_header, excluded):
         if depth:
             continue
         try:
-            rule = linear_template(source, start, origin)
+            rule = macro_template(source, start, origin)
         except ValueError:
             continue
         end = next((line for line in purges[name] if line >= first_use), len(lines))
-        yield first_use, end, (*rule[:3], None)
+        yield first_use, end, replace(rule, header=None)
 
 
 def import_position(lines):
@@ -663,6 +684,30 @@ def select_intervals(candidates):
     return chosen
 
 
+def match_body(body, statements, start, resolve):
+    captures = {}
+    aliases = []
+    for (pattern, fixed), line in zip(body, statements[start:start + len(body)]):
+        match = pattern.fullmatch(line or "")
+        if match is None:
+            return None
+        operands = match.groupdict()
+        for key, (original, expected) in fixed.items():
+            operand = operands.pop(key)
+            if operand != original:
+                actual = integer(operand)
+                if actual is None:
+                    aliases.append((operand, expected))
+                elif actual != expected:
+                    return None
+        if any(key in captures and captures[key] != value for key, value in operands.items()):
+            return None
+        captures.update(operands)
+    if aliases and (resolve is None or any(resolve().get(alias) != value for alias, value in aliases)):
+        return None
+    return captures
+
+
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
             sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False,
             strings=False, tables=False, cases=False, local_header=None, installed_header=None, preserve_comments=False,
@@ -684,7 +729,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                     available[projected] = min(available.get(projected, index), index)
     local = []
     if local_header is not None:
-        local = sorted(local_templates(src.splitlines(), path, local_header, {rule[0] for rule in rules}),
+        local = sorted(local_templates(src.splitlines(), path, local_header, {rule.name for rule in rules}),
                        key=lambda item: item[0])
     # Linear templates match statements. Edits still claim complete source lines.
     statements = []
@@ -695,6 +740,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
     line_at = {offset: i for i, offset in enumerate(offsets)}
     groups = defaultdict(list)
     active = [(len(lines), rule) for rule in rules]
+    repeat_ends = {}
     next_local = 0
     for i, clean in enumerate(visible):
         while next_local < len(local) and local[next_local][0] <= i:
@@ -702,40 +748,44 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             next_local += 1
         if not clean:
             continue
-        for end, (name, args, body, header) in active:
+        for end, rule in active:
+            name, args, body, header, repeat = rule.name, rule.args, rule.body, rule.header, rule.repeat
+            if repeat and i < repeat_ends.get(id(rule), 0):
+                continue
             start = offsets[i]
             last = start + len(body)
             if last not in line_at or line_at[last] > end:
                 continue
-            captures = {}
-            aliases = []
-            for (pattern, fixed), line in zip(body, statements[start:last]):
-                match = pattern.fullmatch(line or "")
-                if not match:
-                    break
-                operands = match.groupdict()
-                mismatched = False
-                for key, (original, expected) in fixed.items():
-                    operand = operands.pop(key)
-                    if operand == original:
-                        continue
-                    actual = integer(operand)
-                    if actual is None:
-                        aliases.append((operand, expected))
-                    elif actual != expected:
-                        mismatched = True
+            captures = match_body(body, statements, start, resolve)
+            if captures is None:
+                continue
+            if repeat:
+                values = [captures.pop(repeat)]
+                notes = sum(line in instruction_notes for line in range(i, line_at[last])) if instruction_notes else 0
+                while (following := last + len(body)) in line_at and line_at[following] <= end:
+                    new_notes = (sum(line in instruction_notes for line in range(line_at[last], line_at[following]))
+                                 if instruction_notes else 0)
+                    if notes + new_notes > 1:
                         break
-                if mismatched or any(k in captures and captures[k] != v for k, v in operands.items()):
-                    break
-                captures.update(operands)
+                    again = match_body(body, statements, last, resolve)
+                    if again is None:
+                        break
+                    value = again.pop(repeat)
+                    if again != captures:
+                        break
+                    values.append(value)
+                    notes += new_notes
+                    last = following
+                # Do not rescan suffixes of the same run for this rule.
+                repeat_ends[id(rule)] = line_at[last]
+                operands = [captures[argument] for argument, _ in args] + values
             else:
-                if aliases and (resolve is None or any(resolve().get(alias) != value for alias, value in aliases)):
-                    continue
                 count = len(args)
                 while count and captures[args[count - 1][0]] == args[count - 1][1]:
                     count -= 1
-                tail = ", ".join(macro_argument(captures[argument]) for argument, _ in args[:count])
-                groups[header].append((i, line_at[last] - i, f"{name} {tail}".rstrip(), name))
+                operands = [captures[argument] for argument, _ in args[:count]]
+            tail = ", ".join(map(macro_argument, operands))
+            groups[header].append((i, line_at[last] - i, f"{name} {tail}".rstrip(), name))
         groups["gas-macros/branch.inc"].extend((i, length, text, name) for text, length, name in comparisons(visible, i))
         if cases:
             groups["gas-macros/branch-cases.inc"].extend((i, length, text, name)
@@ -1222,10 +1272,10 @@ def main():
     parser.add_argument("--verify", action="store_true", help="resolve constants and compare ELF in a read-only scan")
     parser.add_argument("--api-check", action="store_true", help="also compare the generated asmr api contracts")
     parser.add_argument("--macro", metavar="PACKAGE::MACRO", action="append", default=[],
-                        help="use an additional linear GAS macro from asmr.reuse.lock")
-    parser.add_argument("--locked", action="store_true", help="discover linear macros in installed locked exports")
+                        help="use an additional GAS macro template from asmr.reuse.lock")
+    parser.add_argument("--locked", action="store_true", help="discover macro templates in installed locked exports")
     parser.add_argument("--installed-only", action="store_true", help="skip suggestions for headers outside the include paths and lock")
-    parser.add_argument("--local", action="store_true", help="verify use of linear macros already defined or included by the project")
+    parser.add_argument("--local", action="store_true", help="verify use of macro templates defined or included by the project")
     parser.add_argument("--comments", action="store_true", help="allow replacements that preserve a single inline instruction comment")
     parser.add_argument("--stack", action="store_true", help="group pushes and pops into register-list macros")
     parser.add_argument("--args", action="store_true", help="group sequential SysV argument register copies")
@@ -1294,14 +1344,14 @@ def main():
         headers = project_includes(root)[0]
         selected = []
         for rule in rules:
-            name, _, _, header = rule
+            name, header = rule.name, rule.header
             locked = f"{SPARSE_PREFIX}gas-macros/{name}.inc"
             installed = find_include(root, header, extra)
             if locked in headers or installed is None or matching_declarations(header_lines(installed), name):
                 selected.append(rule)
         selected.extend(locked_templates(args.macro, root, headers, extra))
         if args.locked:
-            selected.extend(discover_locked_templates(root, headers, extra, {rule[0] for rule in selected}))
+            selected.extend(discover_locked_templates(root, headers, extra, {rule.name for rule in selected}))
         return selected
 
     @cache

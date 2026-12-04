@@ -751,6 +751,36 @@ other: .asciz "with NUL"
         self.assertIn("export is not in asmr.reuse.lock", error)
         self.assertEqual(self.file.read_text(), old)
 
+    def test_discover_locked_variadic_template_groups_only_matching_iterations(self):
+        name = "jit/jit_emit_u8s"
+        definition = r""".macro jit_emit_u8s buffer, bytes:vararg
+    .irp byte, \bytes
+        movq \buffer, %rdi
+        movq $\byte, %rsi
+        call jit_emit_u8
+    .endr
+.endm
+"""
+        header = self.root / ".asmr/include/asmr-reuse" / (name + ".inc")
+        header.parent.mkdir(parents=True)
+        header.write_text(definition)
+        lock = {"files": [{"kind": "inc", "name": name, "sha256": hashlib.sha256(definition.encode()).hexdigest()}]}
+        (self.root / "asmr.reuse.lock").write_text(json.dumps(lock))
+
+        def writes(register, literals):
+            return "".join(f"    movq %{register}, %rdi\n    movq ${value}, %rsi\n    call jit_emit_u8\n"
+                           for value in literals)
+
+        source = (".text\n" + writes("r12", ["0x48", "0x89", "0xf8"])
+                  + writes("r13", ["7", "8"])
+                  + "1:\n" + writes("r13", ["195", "144"]) + "    ret\n")
+        self.file.write_text(source)
+        report = self.cli("apply", "--locked")
+        self.assertEqual(report["files"][0]["rules"], {"jit_emit_u8s": 3})
+        self.assertEqual(report["verified_saved"], report["saved"])
+        self.assertIn("jit_emit_u8s %r12, 0x48, 0x89, 0xf8\n", self.file.read_text())
+        self.assertIn("jit_emit_u8s %r13, 7, 8\n1:\n    jit_emit_u8s %r13, 195, 144\n", self.file.read_text())
+
     def test_discover_locked_macros_with_indexed_operands(self):
         definition = (
             ".macro copy_pair source:req, dest:req, length=8\n"

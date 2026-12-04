@@ -176,7 +176,7 @@ Add `--net-positive` to skip groups that would cost more than they save.
 Identical definition sets are counted once across the input files.
 Definitions already included above a replacement add no cost.
 Use `--encoding o200k_base` to make selection token-based.
-Use `--local` to match linear project macros defined in the source or in
+Use `--local` to match project macro templates defined in the source or in
 project headers it already includes, including nested headers. The scanner
 keeps calls between the definition and a top-level `.purgem` in the source,
 skips ambiguous names, and verifies the resulting ELF. It does not add
@@ -208,7 +208,7 @@ On ASMR builds with task support, `asmr task macro` is also available from this 
 
 For a project that imports individual macros, the CLI reads `asmr.reuse.lock` and emits includes under `asmr-reuse/gas-macros/`. Verification checks the SHA-256 of each selected macro and its included exports before comparing ELF. Run `asmr sync` if a locked header needs to be restored.
 
-Use `--macro PACKAGE::MACRO` to match an already locked linear macro from any
+Use `--macro PACKAGE::MACRO` to match an already locked macro template from any
 package. Repeat the option to select several macros. The scanner reads the
 installed export and checks its hash and locked includes before using its GAS
 body as a template. For example, after locking `linux::linux_syscall3`:
@@ -217,7 +217,7 @@ body as a template. For example, after locking `linux::linux_syscall3`:
 gas-macro scan src/main.s --macro linux::linux_syscall3 --verify --diff
 ```
 
-Use `--locked` to discover linear templates from installed sparse exports in
+Use `--locked` to discover templates from installed sparse exports in
 each project's lockfile. This works across projects without contacting the
 registry. If several packages define the same macro, name the provider with
 `--macro PACKAGE::MACRO`. Run `asmr sync` if a locked header is missing.
@@ -226,4 +226,10 @@ exports the header includes and imports additional locked exports as needed.
 Use `asmr reuse match --macros local.inc` to look for identical definitions
 published under other names on a registry with macro fingerprints.
 
-To teach the CLI a new linear template, put `# gas-macro: match` directly above its GAS `.macro` in `include/gas-macros/`. The CLI matches the macro body itself and requires repeated symbol parameters to agree. A quoted parameter in the macro body matches one quoted GAS string. Constant batches use the `gas_equ` and `gas_enum` rules. Macro definitions, repeat bodies and conditional branches are opaque during scanning, except for a header's outer include guard.
+To teach the CLI a new template, put `# gas-macro: match` directly above its GAS
+`.macro` in `include/gas-macros/`. The body can be linear or consist of a
+single `.irp` over the final `:vararg` parameter. A repeated template groups
+consecutive iterations with identical fixed arguments. A quoted parameter
+matches one quoted GAS string. Constant batches use the `gas_equ` and
+`gas_enum` rules. In consumer source, the scanner skips macro definitions,
+repeat bodies and conditional branches, except for a header's outer guard.
