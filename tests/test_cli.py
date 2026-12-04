@@ -1850,22 +1850,43 @@ gas_equ ABI_, "SYS_MAP, 9", "RW, 1 | 2", "FLAGS, (1 << 5) | 2"
         self.assertIn("gas_nop5", header.read_text())
 
     def test_inline_comments_survive_macro_rewrites(self):
-        pushes = "    pushq %r12\n    pushq %r13\n    pushq %r14\n"
+        pushes = "".join(f"    pushq %{register}\n" for register in ("r12", "r13", "r14", "r15", "rbp", "rbx"))
         documented = pushes.replace("%r13", "%r13  # Preserve the caller's state")
         documented_twice = documented.replace("%r12", "%r12  # Preserve the saved cursor")
-        protected = tuple(pushes.replace("%r13", f"%r13  # {marker}")
+        protected_pushes = "    pushq %r12\n    pushq %r13\n    pushq %r14\n"
+        protected = tuple(protected_pushes.replace("%r13", f"%r13  # {marker}")
                           for marker in ("asff: allow", "@mark caller", "asmr-api: preserve"))
         self.file.write_text(".include \"gas-macros/stack.inc\"\n.text\n" + "    nop\n".join(
             [documented, documented_twice, *protected]
         ))
-        self.assertEqual(self.cli("scan", "--stack", "-I", HEADERS)["files"], [])
         result = self.cli("apply", "--stack", "--comments", "-I", HEADERS)
-        self.assertEqual(result["files"][0]["rules"], {"gas_push": 1})
+        self.assertEqual(result["files"][0]["rules"], {"gas_push": 2})
         self.assertTrue(result["files"][0]["verified"])
         source = self.file.read_text()
-        self.assertIn("    gas_push r12, r13, r14  # Preserve the caller's state\n", source)
-        for block in (documented_twice, *protected):
+        self.assertIn("    gas_push r12, r13, r14, r15, rbp, rbx  # Preserve the caller's state\n", source)
+        self.assertIn("    # Step 1 - Preserve the saved cursor\n"
+                      "    # Step 2 - Preserve the caller's state\n"
+                      "    gas_push r12, r13, r14, r15, rbp, rbx\n", source)
+        for block in protected:
             self.assertIn(block, source)
+
+    def test_repeated_template_preserves_comments_from_multiple_iterations(self):
+        self.file.write_text(
+            ".macro read_words base, slots:vararg\n"
+            "    .irp slot, \\slots\n"
+            "        movq \\slot, %rax\n"
+            "        addq %rax, \\base\n"
+            "    .endr\n"
+            ".endm\n.text\n"
+            "    movq 8(%rsi), %rax  # First word\n    addq %rax, %rdx\n"
+            "    movq 16(%rsi), %rax  # Next word\n    addq %rax, %rdx\n"
+            "    movq 24(%rsi), %rax\n    addq %rax, %rdx\n    ret\n"
+        )
+        result, = self.cli("apply", "--local", "--comments", "--only-rule", "read_words")["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["rules"], {"read_words": 1})
+        self.assertIn("    # Step 1 - First word\n    # Step 3 - Next word\n"
+                      "    read_words %rdx, 8(%rsi), 16(%rsi), 24(%rsi)\n", self.file.read_text())
 
     def test_installed_only_keeps_rewrites_with_available_headers(self):
         installed = self.root / "include/gas-macros"

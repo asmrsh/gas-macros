@@ -1155,12 +1155,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                 continue
             if repeat:
                 values = [captures.pop(repeat)]
-                notes = sum(line in instruction_notes for line in range(i, line_at[last])) if instruction_notes else 0
                 while (following := last + len(body)) in line_at and line_at[following] <= end:
-                    new_notes = (sum(line in instruction_notes for line in range(line_at[last], line_at[following]))
-                                 if instruction_notes else 0)
-                    if notes + new_notes > 1:
-                        break
                     again = match_body(body, statements, last, resolve)
                     if again is None:
                         break
@@ -1168,7 +1163,6 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                     if again != captures:
                         break
                     values.append(value)
-                    notes += new_notes
                     last = following
                 # Do not rescan suffixes of the same run for this rule.
                 repeat_ends[id(rule)] = line_at[last]
@@ -1322,11 +1316,13 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                         if note:
                             comments.append(f"# %{register} = {note}")
             elif instruction_notes:
-                notes = [instruction_notes[i] for i in range(start, end) if i in instruction_notes]
-                if len(notes) > 1 or (notes and "\n" in replacement):
-                    continue
-                if notes:
-                    replacement += "  #" + (f" {notes[0]}" if notes[0] else "")
+                notes = [(offsets[i] - offsets[start] + 1, instruction_notes[i])
+                         for i in range(start, end) if i in instruction_notes]
+                if len(notes) == 1 and "\n" not in replacement:
+                    replacement += "  #" + (f" {notes[0][1]}" if notes[0][1] else "")
+                else:
+                    comments.extend(f"# Step {step} - {note}" if note else f"# Step {step}"
+                                    for step, note in notes)
             text = newline.join(indent + line for line in (*comments, *replacement.splitlines())) + ending
             delta = measure("".join(lines[start:end])) - measure(text)
             if delta > 0:
@@ -1907,7 +1903,7 @@ def main():
     parser.add_argument("--suggest-imports", action="store_true",
                         help="suggest sparse imports for matching gas-macros rules whose headers are unavailable")
     parser.add_argument("--local", action="store_true", help="verify use of macro templates defined or included by the project")
-    parser.add_argument("--comments", action="store_true", help="allow replacements that preserve a single inline instruction comment")
+    parser.add_argument("--comments", action="store_true", help="allow rewrites that retain ordinary inline instruction comments")
     parser.add_argument("--stack", action="store_true", help="group pushes and pops into register-list macros")
     parser.add_argument("--args", action="store_true", help="group sequential SysV argument register copies")
     parser.add_argument("--clear", action="store_true", help="group consecutive qword stores of zero")
