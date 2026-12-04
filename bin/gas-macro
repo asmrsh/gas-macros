@@ -93,6 +93,7 @@ class Edit:
     text: str
     header: str | None
     rule: str
+    required_export: str | None = None
 
 
 @dataclass(frozen=True)
@@ -723,7 +724,7 @@ def match_body(body, statements, start, resolve):
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
             sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False,
             strings=False, tables=False, cases=False, local_header=None, installed_header=None, preserve_comments=False,
-            vary_targets=False, min_instructions=3, unmatched=False, only_rules=()):
+            vary_targets=False, min_instructions=3, unmatched=False, only_rules=(), suggest_imports=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -834,7 +835,10 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         result = list(lines)
         for edit in sorted(edits, key=lambda e: e.start, reverse=True):
             result[edit.start:edit.end] = [edit.text]
-        headers = sorted({e.header for e in edits if e.header is not None})
+        headers = sorted({
+            f"{SPARSE_PREFIX}{e.required_export.replace('::', '/')}.inc" if e.required_export else e.header
+            for e in edits if e.header is not None
+        })
         result[insert:insert] = [f'.include "{header}"{newline}' for header in headers]
         return "".join(result)
 
@@ -847,20 +851,25 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             if only_rules and rule not in only_rules:
                 continue
             include = header
+            required_export = None
             locked = f"{SPARSE_PREFIX}gas-macros/{rule}.inc"
             if projected or (gas_sparse and gas_header and header not in imported):
                 if locked in sparse:
                     include = locked
                 elif projected or not whole:
-                    continue
-            if include in available:
+                    if not suggest_imports:
+                        continue
+                    required_export = f"gas-macros::{rule}"
+            if required_export is None and include in available:
                 if available[include] >= start:
                     continue
                 # This definition is already visible and costs no new context.
                 include = None
-            elif installed_header is not None and include is not None and include not in sparse:
+            elif required_export is None and installed_header is not None and include is not None and include not in sparse:
                 if not installed_header(include):
-                    continue
+                    if not suggest_imports or not gas_header:
+                        continue
+                    required_export = f"gas-macros::{rule}"
             end = start + size
             indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())]
             ending = newline if lines[end - 1].endswith("\n") else ""
@@ -880,7 +889,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             text = newline.join(indent + line for line in (*comments, *replacement.splitlines())) + ending
             delta = measure("".join(lines[start:end])) - measure(text)
             if delta > 0:
-                candidates[include].append((delta, Edit(start, end, text, include, rule)))
+                candidates[include].append((delta, Edit(start, end, text, include, rule, required_export)))
 
     # Compare each group's isolated savings including its one-time import.
     # Recompute its best spans after higher-saving groups claim their ranges.
@@ -911,7 +920,7 @@ def positive_net_plans(plans, renderers, read_definitions, measure):
     costs = {}
     for path, root, _, _, edits in plans:
         for edit in edits:
-            used = read_definitions(root, edit.header) if edit.header is not None else {}
+            used = read_definitions(root, edit.header, bool(edit.required_export)) if edit.header is not None else {}
             key = frozenset(used.items())
             groups[key][path].append(edit)
             for item in key - costs.keys():
@@ -1042,7 +1051,7 @@ def locked_source(root, header, sparse, extra):
     return data.decode()
 
 
-def definitions_for(headers, root, sparse, extra):
+def definitions_for(headers, root, sparse, extra, *, bundled=()):
     definitions = {}
     pending = list(headers)
     while pending:
@@ -1054,7 +1063,8 @@ def definitions_for(headers, root, sparse, extra):
             pending.extend(m[2] for m in LITERAL_INCLUDE.finditer(source)
                            if m[2].startswith(SPARSE_PREFIX))
         else:
-            path = find_include(root, header, extra) or LIBRARY / Path(header).name
+            path = None if header in bundled else find_include(root, header, extra)
+            path = path or LIBRARY / Path(header).name
             source = path.read_text()
         definitions[header] = source
     return definitions
@@ -1327,6 +1337,8 @@ def main():
                         help="use an additional GAS macro template from asmr.reuse.lock")
     parser.add_argument("--locked", action="store_true", help="discover macro templates in installed locked exports")
     parser.add_argument("--installed-only", action="store_true", help="skip suggestions for headers outside the include paths and lock")
+    parser.add_argument("--suggest-imports", action="store_true",
+                        help="suggest sparse imports for matching gas-macros rules whose headers are unavailable")
     parser.add_argument("--local", action="store_true", help="verify use of macro templates defined or included by the project")
     parser.add_argument("--comments", action="store_true", help="allow replacements that preserve a single inline instruction comment")
     parser.add_argument("--stack", action="store_true", help="group pushes and pops into register-list macros")
@@ -1342,6 +1354,8 @@ def main():
     callers.add_argument("--callers", action="store_true",
                          help="verify input headers through their tracked assembly callers")
     args = parser.parse_intermixed_args()
+    if args.suggest_imports and (args.mode != "scan" or args.installed_only):
+        parser.error("--suggest-imports requires scan without --installed-only")
     if args.skip_failed and args.mode != "apply":
         parser.error("--skip-failed requires apply")
     strict = args.mode == "apply" and not args.skip_failed
@@ -1411,7 +1425,8 @@ def main():
             name, header = rule.name, rule.header
             locked = f"{SPARSE_PREFIX}gas-macros/{name}.inc"
             installed = find_include(root, header, extra)
-            if locked in headers or installed is None or matching_declarations(header_lines(installed), name):
+            if (locked in headers or installed is None or matching_declarations(header_lines(installed), name)
+                    or (args.suggest_imports and projection(root, header))):
                 selected.append(rule)
         selected.extend(locked_templates(args.macro, root, headers, extra))
         if args.locked:
@@ -1441,8 +1456,9 @@ def main():
         return find_include(root, header, extra) is not None
 
     @cache
-    def definition_group(root, header):
-        return definitions_for({header}, root, project_includes(root)[0], extra)
+    def definition_group(root, header, bundled=False):
+        return definitions_for({header}, root, project_includes(root)[0], extra,
+                               bundled={header} if bundled else ())
 
     for path in paths:
         if path in dirty:
@@ -1477,9 +1493,9 @@ def main():
                                        strings=args.strings, tables=args.tables, cases=args.cases,
                                        local_header=(lambda name: local_header(root, name)) if args.local else None,
                                        installed_header=(lambda name: installed_header(root, name))
-                                       if args.installed_only else None, preserve_comments=args.comments,
+                                       if args.installed_only or args.suggest_imports else None, preserve_comments=args.comments,
                                        vary_targets=args.vary_targets, min_instructions=args.min_instructions or 3,
-                                       unmatched=args.unmatched, only_rules=args.only_rule)
+                                       unmatched=args.unmatched, only_rules=args.only_rule, suggest_imports=args.suggest_imports)
         if before != after and not (args.skip_failed and str(path) in failures):
             if args.skip_failed and args.net_positive:
                 try:
@@ -1500,9 +1516,10 @@ def main():
     complete_definitions = True
     for plan in plans:
         path, root, before, after, edits = plan
+        bundled = {edit.header for edit in edits if edit.required_export}
         try:
             used = definitions_for({e.header for e in edits if e.header is not None},
-                                   root, project_includes(root)[0], extra)
+                                   root, project_includes(root)[0], extra, bundled=bundled)
         except (OSError, ValueError) as error:
             if strict:
                 raise
@@ -1513,6 +1530,8 @@ def main():
         used_definitions = {(header, source) for header, source in used.items()}
         for key in used_definitions - definitions.keys():
             definitions[key] = measure(key[1])
+        if bundled:
+            continue
         if args.verify or args.mode == "apply":
             affected_units = [unit or path for unit in caller_units.get(path, units)]
             try:
@@ -1562,12 +1581,16 @@ def main():
         for path, _, before, after, _ in plans:
             write_file(path, before, after)
     results = []
+    suggested_imports = defaultdict(set)
     for path, root, before, after, edits in plans:
         row = {"path": str(path), "project": str(root), "saved": measure(before) - measure(after),
                "verified": path in verified,
                "rules": dict(Counter(e.rule for e in edits))}
         if path in caller_units:
             row["units"] = [str(unit) for unit in caller_units[path]]
+        if imports := {edit.required_export for edit in edits if edit.required_export}:
+            row["required_imports"] = sorted(imports)
+            suggested_imports[str(root)].update(imports)
         if args.diff:
             row["diff"] = "".join(difflib.unified_diff(
                 before.splitlines(keepends=True), after.splitlines(keepends=True),
@@ -1588,6 +1611,8 @@ def main():
         report["projects_scanned"] = len(roots)
     if workspace_apply:
         report["skipped_modified"] = sorted(str(path) for path in dirty.intersection(paths))
+    if args.suggest_imports:
+        report["suggested_imports"] = {root: sorted(exports) for root, exports in suggested_imports.items()}
     if args.json:
         print(json.dumps(report, ensure_ascii=True, indent=2))
     else:
@@ -1607,6 +1632,8 @@ def main():
             print(f'After reading their macro definitions once: {report["net_saved"]:+d} {report["unit"]} saved')
         for failure in failures.values():
             print(failure, file=sys.stderr)
+        for project, exports in suggested_imports.items():
+            print(f'{project}: review imports with asmr reuse plan --brief {" ".join(sorted(exports))}')
         for item in report["discovered"]:
             scope = f' across {item["projects"]} projects' if "projects" in item else ""
             print(f'{item["matches"]}x{scope} ' + " / ".join(item["pattern"]))

@@ -66,6 +66,36 @@ class MacroCLI(unittest.TestCase):
         self.assertIn(".equ DEMO_ONE, 1", content)
         self.assertNotIn("gas_enum", content)
 
+    def test_suggest_imports_reports_missing_macro_in_a_projected_header(self):
+        projection = self.root / ".asmr/include/gas-macros/nop.inc"
+        projection.parent.mkdir(parents=True)
+        projection.write_text('.include "asmr-reuse/gas-macros/gas_nop5.inc"\n')
+        known = self.root / ".asmr/include/asmr-reuse/gas-macros/gas_nop5.inc"
+        known.parent.mkdir(parents=True)
+        known.write_text(".macro gas_nop5\n.byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n.endm\n")
+        (self.root / "asmr.toml").write_text('[package]\nname="consumer"\n')
+        lock = self.root / "asmr.reuse.lock"
+        original_lock = json.dumps({"versions": {"gas-macros": "0.1.9"}, "files": [{
+            "kind": "inc", "name": "gas-macros/gas_nop5",
+            "sha256": hashlib.sha256(known.read_bytes()).hexdigest(),
+        }]})
+        lock.write_text(original_lock)
+        original = ('.include "gas-macros/nop.inc"\n.text\n'
+                    + "    .byte 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00\n" * 12)
+        self.file.write_text(original)
+        self.assertEqual(self.cli("scan", "--only-rule", "gas_nop8", "--installed-only")["files"], [])
+        report = self.cli("scan", "--suggest-imports", "--verify", "--diff", "--net-positive",
+                          "--only-rule", "gas_nop8")
+        candidate, = report["files"]
+        self.assertFalse(candidate["verified"])
+        self.assertEqual(candidate["rules"], {"gas_nop8": 12})
+        self.assertEqual(candidate["required_imports"], ["gas-macros::gas_nop8"])
+        self.assertIn('+.include "asmr-reuse/gas-macros/gas_nop8.inc"', candidate["diff"])
+        self.assertEqual(report["suggested_imports"], {str(self.root): ["gas-macros::gas_nop8"]})
+        self.assertIn("requires scan", self.cli("apply", "--suggest-imports", succeeds=False))
+        self.assertEqual(self.file.read_text(), original)
+        self.assertEqual(lock.read_text(), original_lock)
+
     def test_asff_check_rejects_batch_before_writing(self):
         self.file.unlink()
         (self.root / "asmr.toml").write_text('[package]\nname="demo"\n')

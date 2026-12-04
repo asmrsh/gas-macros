@@ -158,6 +158,10 @@ rejections and counts only applied edits.
 Pass `--only-rule NAME` to limit a scan or apply to a rule shown in the report.
 Repeat it to select several rules. Optional rules still use their feature flags,
 for example `--strings --only-rule irp_asciz`.
+Use `scan --suggest-imports` to see matching bundled templates that need a
+sparse import. The report groups exact export names by project and marks
+their replacements as unverified. Check the exports with `asmr reuse plan`
+before adding them, then rerun the verified scan with the installed headers.
 For selected headers, pass `--callers` to discover and verify their tracked
 assembly callers in the project. This also works with `apply`.
 When edits share a caller, the verifier also assembles that caller with all
