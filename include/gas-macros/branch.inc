@@ -11,7 +11,7 @@
 
 # Spaces and horizontal tabs in a line-oriented grammar.
 .macro gas_je_space_tab width, value, target
-    gas_je_any \width, \value, \target, $' ', $'\t'
+    gas_je_any \width, "\value", \target, $' ', $'\t'
 .endm
 
 # Spaces jump to space. Tabs fall through. Other bytes jump to other.
@@ -25,7 +25,7 @@
 
 # JSON whitespace: space, tab, LF, CR, in that comparison order.
 .macro gas_je_json_space width, value, target
-    gas_je_any \width, \value, \target, $' ', $'\t', $'\n', $'\r'
+    gas_je_any \width, "\value", \target, $' ', $'\t', $'\n', $'\r'
 .endm
 
 # Advance cursor through spaces and tabs in a NUL-terminated byte string.
