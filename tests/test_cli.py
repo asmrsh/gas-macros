@@ -174,6 +174,31 @@ demo:
         self.assertGreater(verified["verified_saved"], 0)
         self.assertIn("gas_nop5", self.file.read_text())
 
+    def test_workspace_verifies_headers_in_every_direct_caller(self):
+        header = self.file
+        guard = ".equ DEMO_INC, 1\n"
+        original = SOURCE.replace(guard, guard + ".if ROOT_ONLY != 7\n.error \"wrong unit\"\n.endif\n")
+        header.write_text(original)
+        (self.root / "asmr.toml").write_text('[package]\nname="demo"\n')
+        units = [self.root / name for name in ("first.s", "second.s")]
+        source = '.equ ROOT_ONLY, 7\n.include "demo.inc"\n'
+        for unit in units:
+            unit.write_text(source)
+        self.file = self.root
+
+        flags = ("--workspace", "--verify", "-I", HEADERS)
+        report = self.cli("scan", *flags)
+        (candidate,) = report["files"]
+        self.assertTrue(candidate["verified"])
+        self.assertEqual(candidate["units"], [str(unit) for unit in units])
+        self.assertFalse(report["verification_errors"])
+        units[1].write_text(source.replace("ROOT_ONLY, 7", "ROOT_ONLY, 8"))
+        report = self.cli("scan", *flags)
+        self.assertFalse(report["files"][0]["verified"])
+        self.assertIn(str(units[1]), report["verification_errors"][str(header)])
+        self.assertIn("wrong unit", report["verification_errors"][str(header)])
+        self.assertEqual(header.read_text(), original)
+
     def test_verified_net_cost_counts_shared_header_once(self):
         single = self.cli("scan", "--verify", "-I", HEADERS)
         another = self.root / "another.inc"

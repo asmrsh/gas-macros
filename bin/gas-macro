@@ -888,6 +888,32 @@ def find_include(root, name, extra):
     return None
 
 
+def workspace_header_units(paths, extra):
+    headers = {path.resolve(): path for path in paths if path.suffix == ".inc"}
+    if not headers:
+        return {}
+    units = defaultdict(set)
+
+    @cache
+    def resolve(root, name):
+        include = find_include(root, name, extra)
+        return headers.get(include.resolve()) if include is not None else None
+
+    for path in paths:
+        if path.suffix != ".s":
+            continue
+        try:
+            source = path.read_text()
+        except UnicodeDecodeError:
+            continue
+        root = project_root(path.parent)
+        for match in LITERAL_INCLUDE.finditer(source):
+            header = resolve(root, match[2])
+            if header is not None and project_root(header.parent) == root:
+                units[header].add(path)
+    return {header: sorted(callers) for header, callers in units.items()}
+
+
 def projected_exports(root, header, extra):
     path = find_include(root, header, extra)
     if path is None or path != root / ".asmr/include" / header:
@@ -1182,6 +1208,7 @@ def main():
     skipped = []
     failures = {}
     extra = [p.resolve() for p in args.includes]
+    workspace_units = workspace_header_units(paths, extra) if args.workspace and args.verify else {}
 
     @cache
     def project_includes(root):
@@ -1246,7 +1273,7 @@ def main():
         @cache
         def resolve():
             try:
-                values = [absolute_values(path, root, before, extra, unit) for unit in units]
+                values = [absolute_values(path, root, before, extra, unit) for unit in workspace_units.get(path, units)]
                 return {name: value for name, value in values[0].items()
                         if all(table.get(name) == value for table in values[1:])}
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -1292,7 +1319,7 @@ def main():
             definitions[key] = measure(key[1])
         if args.verify or args.mode == "apply":
             try:
-                for unit in units:
+                for unit in workspace_units.get(path, units):
                     verify(plan, "as", "objcopy", extra, used, unit)
                 if asmr is not None:
                     verify_api(plan, asmr)
@@ -1316,6 +1343,8 @@ def main():
         row = {"path": str(path), "project": str(root), "saved": measure(before) - measure(after),
                "verified": path in verified,
                "rules": dict(Counter(e.rule for e in edits))}
+        if path in workspace_units:
+            row["units"] = [str(unit) for unit in workspace_units[path]]
         if args.diff:
             row["diff"] = "".join(difflib.unified_diff(
                 before.splitlines(keepends=True), after.splitlines(keepends=True),

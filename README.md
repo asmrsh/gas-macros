@@ -133,6 +133,9 @@ Use `scan --workspace DIRECTORY` to find projects by `asmr.toml` and scan
 them together. It skips hidden directories and common build or vendor trees.
 Discovery stops at each project root and uses its normal assembly file
 selection, including Git tracking for checkouts.
+With `--verify`, workspace scans verify a candidate header through every tracked
+same-project `.s` file that includes it directly. JSON reports list those units.
+Headers without direct callers in the scan are still checked on their own.
 Use `--installed-only` when scanning or applying across projects with different
 dependencies. It considers imports available on each project's include paths or
 listed in its sparse lock. A locked header still needs to pass verification.
