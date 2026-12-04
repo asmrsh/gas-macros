@@ -1166,6 +1166,32 @@ other: .asciz "with NUL"
         self.assertIn("    limit %rdi, 1f\n    limit %rsi, 1f\n", source)
         self.assertIn("    cmpq $9, %rdx\n    jb 1f\n    cmpq $9, %r8\n    ja 1f\n", source)
 
+    def test_scan_line_preserves_numeric_labels_and_reference_directions(self):
+        def loop(start, end, back, newline_target, condition="jge"):
+            return (
+                f"{start}:\n    cmpq %rsi, %rdi\n    {condition} {end}f\n"
+                f"    cmpb $'\\n', (%rdi)\n    je {newline_target}\n    incq %rdi\n"
+                f"    jmp {back}\n{end}:\n"
+            )
+
+        unsigned = loop(3, 4, "3b", "4f", "jae")
+        different_exit = loop(5, 6, "5b", "9f")
+        different_back = loop(7, 8, "5b", "8f")
+        different_direction = loop(1, 2, "1f", "2f")
+        self.file.write_text(
+            ".text\n    jmp 1f\n" + loop(1, 2, "1b", "2f")
+            + "    jne 2b\n" + loop(23, 24, "23b", "24f")
+            + unsigned + different_exit + different_back + different_direction
+            + "1:\n9:\n    ret\n"
+        )
+        result, = self.cli("apply", "-I", HEADERS, "--only-rule", "gas_scan_line")["files"]
+        self.assertEqual(result["rules"], {"gas_scan_line": 2})
+        self.assertTrue(result["verified"])
+        rewritten = self.file.read_text()
+        self.assertIn("    jmp 1f\n    gas_scan_line %rdi, %rsi\n    jne 2b\n", rewritten)
+        self.assertIn("    gas_scan_line %rdi, %rsi, 23, 24\n", rewritten)
+        self.assertIn(unsigned + different_exit + different_back + different_direction, rewritten)
+
     def test_api_check_rejects_a_byte_identical_rewrite_before_writing(self):
         initial = (
             ".macro save_pair\n    pushq %rax\n    pushq %rdx\n.endm\n"

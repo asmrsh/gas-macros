@@ -188,6 +188,7 @@ def whitespace_pattern(text, constants):
     immediates = rf"|{TEMPLATE_IMMEDIATE}(?=\s*(?:,|$))" if instruction else ""
     pieces = rf'("\\[a-zA-Z_]\w*"|"(?:[^"\\]|\\.)*"|\\[a-zA-Z_]\w*|\\\(\)|\s+|,{immediates})'
     parts = re.split(pieces, text)
+    label = re.fullmatch(rf"\\{PARAMETER}:", text) is not None
     for index, part in enumerate(parts):
         if part == r"\()":
             continue
@@ -197,6 +198,11 @@ def whitespace_pattern(text, constants):
             argument = r'"(?:[^"\\]|\\.)*"' if quoted else operand
             if not quoted and index and parts[index - 1].endswith("$"):
                 argument = rf"(?:{IMMEDIATE}|{CHAR_IMMEDIATE}|{EXPRESSION})"
+            elif not quoted and label:
+                argument = rf"(?:{SYMBOL}|[0-9]+)"
+            elif (not quoted and operand == BRANCH_TARGET
+                  and parts[index + 1:] in (["", r"\()", "b"], ["", r"\()", "f"])):
+                argument = r"[0-9]+"
             pattern.append(rf"(?P<{name}>{argument})" if name not in bound else rf"(?P={name})")
             bound.add(name)
         elif re.fullmatch(TEMPLATE_IMMEDIATE, part) and (
@@ -921,7 +927,10 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                         continue
                     required_export = f"gas-macros::{rule}"
             end = start + size
-            indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())]
+            first = lines[start]
+            if size > 1 and re.fullmatch(r"[0-9]+:", first.strip()):
+                first = lines[start + 1]
+            indent = first[:len(first) - len(first.lstrip())]
             ending = newline if lines[end - 1].endswith("\n") else ""
             comments = []
             if rule == "gas_save_args" and argument_notes:
