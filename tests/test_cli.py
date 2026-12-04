@@ -194,6 +194,39 @@ demo:
         self.assertIn("GAS did not read", error)
         self.assertEqual(self.file.read_text(), SOURCE)
 
+    def test_net_positive_amortizes_definitions_across_files(self):
+        nop = "    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n"
+        cost = (HEADERS / "gas-macros/nop.inc").stat().st_size
+        include = len('.include "gas-macros/nop.inc"\n')
+        repeats = (cost * 3 // 4 + include) // (len(nop) - len("    gas_nop5\n"))
+        source = ".text\n" + nop * repeats + "    ret\n"
+        self.file.write_text(source)
+        self.assertLess(self.cli("scan", "--verify", "-I", HEADERS)["verified_net_saved"], 0)
+        flags = ("--net-positive", "-I", HEADERS)
+        self.assertEqual(self.cli("apply", *flags)["files"], [])
+        self.assertEqual(self.file.read_text(), source)
+
+        other = self.root / "another.inc"
+        other.write_text(source)
+        report = self.cli("apply", other, *flags)
+        self.assertEqual(len(report["files"]), 2)
+        self.assertGreater(report["verified_net_saved"], 0)
+        self.assertEqual(report["verified_definition_cost"], cost)
+        for path in (self.file, other):
+            self.assertEqual(path.read_text().count("gas_nop5"), repeats)
+
+    def test_net_positive_can_keep_native_edits_in_a_filtered_file(self):
+        source = (".text\n    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n"
+                  '.include "gas-macros/nop.inc"\n'
+                  ".section .rodata\n"
+                  + "".join(f'op_{name}: .asciz "{name}"\n'
+                            for name in ("movq", "movl", "cmpq", "cmpl", "testq")))
+        self.file.write_text(source)
+        report = self.cli("apply", "--net-positive", "--strings", "-I", HEADERS)
+        self.assertEqual(report["files"][0]["rules"], {"irp_asciz": 1})
+        self.assertIn("    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n", self.file.read_text())
+        self.assertGreater(report["verified_net_saved"], 0)
+
     def test_whitespace_rewrites_preserve_order_and_local_labels(self):
         self.file.write_text(r"""
 .include "gas-macros/branch.inc"

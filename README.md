@@ -132,6 +132,9 @@ with a shared symbol prefix and a fixed integer value. The native GAS `.irp`
 list keeps entry order and trailing zero sentinels without adding a header.
 The report also gives net savings after reading those definitions. Verified
 net savings count only the definitions needed by verified rewrites.
+Add `--net-positive` to skip groups that would cost more than they save.
+Identical definition sets are counted once across the input files.
+Use `--encoding o200k_base` to make selection token-based.
 The scanner ranks candidate macro includes by measured savings with their
 import cost and chooses non-overlapping substitutions within each group.
 Add `--vary-registers` to find sequences that use different general-purpose

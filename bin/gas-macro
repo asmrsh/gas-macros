@@ -642,7 +642,42 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             cost = proposed
             for edit in extra:
                 covered.update(range(edit.start, edit.end))
-    return render(selected), selected
+    return render(selected), selected, render
+
+
+def positive_net_plans(plans, renderers, read_definitions, measure):
+    # Amortize identical definition closures across the whole input batch.
+    groups = defaultdict(lambda: defaultdict(list))
+    costs = {}
+    for path, root, _, _, edits in plans:
+        for edit in edits:
+            used = read_definitions(root, edit.header) if edit.header is not None else {}
+            key = frozenset(used.items())
+            groups[key][path].append(edit)
+            for item in key - costs.keys():
+                costs[item] = measure(item[1])
+
+    selected = defaultdict(list)
+    sizes = {path: measure(before) for path, _, before, _, _ in plans}
+    paid = set()
+    while groups:
+        best_key, best_sizes, best_gain = None, {}, 0
+        for key, by_file in groups.items():
+            updated = {path: measure(renderers[path](selected[path] + edits))
+                       for path, edits in by_file.items()}
+            gain = sum(sizes[path] - size for path, size in updated.items())
+            gain -= sum(costs[item] for item in key - paid)
+            if gain > best_gain:
+                best_key, best_sizes, best_gain = key, updated, gain
+        if best_key is None:
+            break
+        paid.update(best_key)
+        sizes.update(best_sizes)
+        for path, edits in groups.pop(best_key).items():
+            selected[path].extend(edits)
+
+    return [(path, root, before, renderers[path](selected[path]), selected[path])
+            for path, root, before, _, _ in plans if selected[path]]
 
 
 def include_dirs(root, extra):
@@ -850,6 +885,7 @@ def main():
     parser.add_argument("mode", choices=("scan", "apply"))
     parser.add_argument("paths", nargs="*", type=Path, default=[Path(".")])
     parser.add_argument("--encoding", help="measure with a tiktoken encoding (default: UTF-8 bytes)")
+    parser.add_argument("--net-positive", action="store_true", help="keep only edits that pay for their macro definitions")
     parser.add_argument("--discover", type=int, default=0, metavar="N", help="show up to N recurring instruction templates")
     parser.add_argument("--vary-registers", action="store_true", help="group discovery patterns that differ only in register names")
     parser.add_argument("--cross-project", action="store_true", help="report patterns shared by at least two ASMR projects")
@@ -885,6 +921,7 @@ def main():
     rules = tuple(templates())
     patterns = defaultdict(list) if args.discover > 0 else None
     plans = []
+    renderers = {}
     skipped = []
     failures = {}
     extra = [p.resolve() for p in args.includes]
@@ -920,6 +957,10 @@ def main():
     def projection(root, header):
         return projected_exports(root, header, extra)
 
+    @cache
+    def definition_group(root, header):
+        return definitions_for({header}, root, project_includes(root)[0], extra)
+
     for path in paths:
         try:
             before = path.read_bytes().decode()
@@ -945,12 +986,16 @@ def main():
 
         resolver = resolve if args.verify or args.mode == "apply" else None
         root = root_for_file()
-        after, edits = rewrite(before, project_rules(root), measure, patterns, path, resolver, args.stack,
-                               args.args, *project_includes(root), vary_registers=args.vary_registers,
-                               projection=lambda header: projection(root, header), clear=args.clear,
-                               strings=args.strings, tables=args.tables)
+        after, edits, render = rewrite(before, project_rules(root), measure, patterns, path, resolver, args.stack,
+                                       args.args, *project_includes(root), vary_registers=args.vary_registers,
+                                       projection=lambda header: projection(root, header), clear=args.clear,
+                                       strings=args.strings, tables=args.tables)
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))
+            if args.net_positive:
+                renderers[path] = render
+    if args.net_positive:
+        plans = positive_net_plans(plans, renderers, definition_group, measure)
     verified = set()
     definitions = {}
     verified_definitions = set()
@@ -982,6 +1027,8 @@ def main():
                 verified.add(path)
                 verified_definitions.update(used_definitions)
     if args.mode == "apply":
+        if args.net_positive and plans and sum(measure(before) - measure(after) for _, _, before, after, _ in plans) <= sum(definitions.values()):
+            raise ValueError("macro definition costs changed during selection")
         for path, _, before, _, _ in plans:
             if path.is_symlink() or path.read_bytes() != before.encode():
                 raise ValueError(f"{path}: changed during verification")
