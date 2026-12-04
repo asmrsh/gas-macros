@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -190,6 +191,42 @@ other:
         error = self.cli("apply", "-I", HEADERS, succeeds=False)
         self.assertIn("ELF comparison failed", error)
         self.assertEqual(self.file.read_text(), SOURCE)
+
+    def test_sparse_rewrite_verifies_locked_transitive_headers(self):
+        headers = self.root / ".asmr/include/asmr-reuse/gas-macros"
+        headers.mkdir(parents=True)
+        exports = {
+            "gas_je_any": ".macro gas_je_any width, value, target, immediates:vararg\n"
+            ".irp imm, \\immediates\n    cmp\\width \\imm, \\value\n    je \\target\n.endr\n.endm\n",
+            "gas_je_space_tab": '.include "asmr-reuse/gas-macros/gas_je_any.inc"\n'
+            ".macro gas_je_space_tab width, value, target\n"
+            "    gas_je_any \\width, \\value, \\target, $' ', $'\\t'\n.endm\n",
+        }
+        files = []
+        for name, definition in exports.items():
+            digest = hashlib.sha256(f"gas-macros::{name}".encode()).hexdigest()[:24]
+            guard = f"ASMR_REUSE_{digest}"
+            data = f".ifndef {guard}\n.equ {guard}, 1\n{definition}.endif\n".encode()
+            (headers / f"{name}.inc").write_bytes(data)
+            files.append({"kind": "inc", "name": f"gas-macros/{name}", "sha256": hashlib.sha256(data).hexdigest()})
+        (self.root / "asmr.reuse.lock").write_text(json.dumps({
+            "versions": {"gas-macros": "0.1.9"}, "files": files,
+        }))
+        branch = "    cmpb $' ', %al\n    je 1f\n    cmpb $'\\t', %al\n    je 1f\n    nop\n"
+        padding = "    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n"
+        original = ".text\n" + branch * 6 + padding * 4 + "1:\n    ret\n"
+        self.file.write_text(original)
+        result = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(result["files"][0]["rules"], {"gas_je_space_tab": 6})
+        output = self.file.read_text()
+        self.assertIn('.include "asmr-reuse/gas-macros/gas_je_space_tab.inc"', output)
+        self.assertIn(padding, output)
+
+        self.file.write_text(original)
+        (headers / "gas_je_any.inc").write_text(".error \"must not reach the assembler\"\n")
+        error = self.cli("apply", "-I", HEADERS, succeeds=False)
+        self.assertIn("macro does not match asmr.reuse.lock", error)
+        self.assertEqual(self.file.read_text(), original)
 
     def test_mmap_template_preserves_the_syscall(self):
         self.file.write_text("""

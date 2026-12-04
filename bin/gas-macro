@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, defaultdict
 import difflib
 from functools import cache
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,8 +23,9 @@ INTEGER = r"[+-]?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)"
 IMMEDIATE = rf"(?:{INTEGER}|{SYMBOL})"
 OPERAND = rf"(?:%[a-z][a-z0-9]*|\${INTEGER}|{SYMBOL})"
 EQU = re.compile(rf"\.equ\s+({SYMBOL})\s*,\s*([A-Za-z0-9_ ().+*/<>&|~^-]+)")
-INCLUDE = re.compile(r'\s*\.include\s+"(gas-macros/[^"]+)"')
 LITERAL_INCLUDE = re.compile(r'^([ \t]*\.include[ \t]+)"([^"\\\r\n]+)"(?=[ \t]*(?:#|$))', re.M)
+SPARSE_MACRO = re.compile(rf"gas-macros/({SYMBOL})")
+SPARSE_PREFIX = "asmr-reuse/"
 OPEN = re.compile(r"\.(?:if\w*|macro|irp|irpc|rept)(?:\s|$)")
 CLOSE = re.compile(r"\.(?:endif|endm|endr)(?:\s|$)")
 INSTRUCTION = re.compile(r"[a-z][a-z0-9]*(?:\s+[^;#]+)?$")
@@ -284,13 +286,14 @@ def stack_runs(lines, start):
         yield len(registers), f"{name} " + ", ".join(registers), name
 
 
-def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False):
+def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False,
+            sparse=None, whole=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     visible = list(code_lines(lines, insert, wrapped))
     if found is not None:
         discover(visible, path, found)
-    imported = {Path(m[1]).name for line in visible if line and (m := INCLUDE.match(line))}
+    imported = {m[2] for line in visible if line and (m := LITERAL_INCLUDE.fullmatch(line))}
     groups = defaultdict(list)
     seen_text = False
     for i, clean in enumerate(visible):
@@ -337,7 +340,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         for edit in sorted(edits, key=lambda e: e.start, reverse=True):
             result[edit.start:edit.end] = [edit.text]
         headers = sorted({e.header for e in edits} - imported)
-        result[insert:insert] = [f'.include "gas-macros/{header}"{newline}' for header in headers]
+        result[insert:insert] = [f'.include "{header}"{newline}' for header in headers]
         return "".join(result)
 
     newline = "\r\n" if "\r\n" in src and "\n" not in src.replace("\r\n", "") else "\n"
@@ -346,13 +349,20 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         best = {}
         # Consider each contiguous prefix and choose the largest local token saving.
         for start, size, replacement, rule in matches:
+            include = f"gas-macros/{header}"
+            locked = f"{SPARSE_PREFIX}gas-macros/{rule}.inc"
+            if sparse is not None and include not in imported:
+                if locked in sparse:
+                    include = locked
+                elif not whole:
+                    continue
             end = start + size
             indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())]
             ending = newline if lines[end - 1].endswith("\n") else ""
             text = indent + replacement + ending
             delta = measure("".join(lines[start:end])) - measure(text)
             if delta > 0 and (start not in best or delta > best[start][0]):
-                best[start] = delta, Edit(start, end, text, header, rule)
+                best[start] = delta, Edit(start, end, text, include, rule)
         extra = []
         end = -1
         for i, (_, edit) in sorted(best.items()):
@@ -368,19 +378,59 @@ def include_dirs(root, extra):
     return (root / "include", root / ".asmr/include", *extra)
 
 
+def find_include(root, name, extra):
+    for directory in (root, *include_dirs(root, extra)):
+        path = directory / name
+        if path.is_file():
+            return path
+    return None
+
+
+def locked_macros(root):
+    lock = root / "asmr.reuse.lock"
+    if not lock.is_file():
+        return None
+    record = json.loads(lock.read_text())
+    if "gas-macros" not in record.get("versions", {}):
+        return None
+    return {f'{SPARSE_PREFIX}{f["name"]}.inc': f["sha256"] for f in record.get("files", [])
+            if f.get("kind") == "inc" and SPARSE_MACRO.fullmatch(f.get("name", ""))
+            and isinstance(f.get("sha256"), str)}
+
+
+def definitions_for(headers, root, sparse, extra):
+    definitions = {}
+    pending = list(headers)
+    while pending:
+        header = pending.pop()
+        if header in definitions:
+            continue
+        if header.startswith(SPARSE_PREFIX):
+            path = find_include(root, header, extra)
+            if path is None:
+                raise ValueError(f"{header}: run asmr sync to restore the locked macro")
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != sparse.get(header):
+                raise ValueError(f"{path}: macro does not match asmr.reuse.lock")
+            source = data.decode()
+            pending.extend(m[2] for m in LITERAL_INCLUDE.finditer(source)
+                           if m[2].startswith(SPARSE_PREFIX))
+        else:
+            source = (LIBRARY / Path(header).name).read_text()
+        definitions[header] = source
+    return definitions
+
+
 def unit_source(path, root, unit, candidate, extra):
     # Follow the assembler's search order before redirecting this include.
     found = False
 
     def redirect(match):
         nonlocal found
-        for directory in (root, *include_dirs(root, extra)):
-            resolved = directory / match[2]
-            if resolved.is_file():
-                if resolved.resolve() == path.resolve():
-                    found = True
-                    return match[1] + json.dumps(str(candidate), ensure_ascii=False)
-                break
+        resolved = find_include(root, match[2], extra)
+        if resolved is not None and resolved.resolve() == path.resolve():
+            found = True
+            return match[1] + json.dumps(str(candidate), ensure_ascii=False)
         return match[0]
 
     source = LITERAL_INCLUDE.sub(redirect, unit.read_text())
@@ -420,14 +470,20 @@ def absolute_values(path, root, source, extra, unit=None):
     return values
 
 
-def verify(plan, assembler, objcopy, extra, unit=None):
-    path, root, before, after, edits = plan
+def verify(plan, assembler, objcopy, extra, definitions, unit=None):
+    path, root, before, after, _ = plan
     guards = []
-    for header in sorted({e.header for e in edits}):
-        local_header = (LIBRARY / header).read_text().splitlines()
+    for name, source in definitions.items():
+        local_header = source.splitlines()
         insert, wrapped = import_position(local_header)
         if wrapped:
-            guards.append(local_header[insert - 2].split()[1])
+            guard = local_header[insert - 2].split()[1]
+            if name.startswith(SPARSE_PREFIX):
+                package, macro = name.removeprefix(SPARSE_PREFIX).removesuffix(".inc").split("/")
+                expected = hashlib.sha256(f"{package}::{macro}".encode()).hexdigest()[:24]
+                if guard != f"ASMR_REUSE_{expected}":
+                    continue
+            guards.append(guard)
     with tempfile.TemporaryDirectory(prefix="gas-macro-") as temp:
         objects = []
         for source in (before, after):
@@ -513,6 +569,15 @@ def main():
     skipped = []
     failures = {}
     extra = [p.resolve() for p in args.includes]
+
+    @cache
+    def project_includes(root):
+        sparse = locked_macros(root)
+        lock = root / "asmr.lock"
+        whole = (sparse is not None and lock.is_file() and
+                 re.search(r"(?m)^[ \t]*\[pkg\.gas-macros\][ \t]*(?:#.*)?$", lock.read_text()) is not None)
+        return sparse, whole
+
     for path in paths:
         try:
             before = path.read_bytes().decode()
@@ -537,21 +602,26 @@ def main():
                 return {}
 
         resolver = resolve if args.verify or args.mode == "apply" else None
-        after, edits = rewrite(before, rules, measure, patterns, path, resolver, args.stack)
+        after, edits = rewrite(before, rules, measure, patterns, path, resolver, args.stack,
+                               *project_includes(root_for_file()))
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))
     verified = set()
-    if args.verify or args.mode == "apply":
-        for plan in plans:
-            try:
+    definitions = {}
+    for plan in plans:
+        path, root, _, _, edits = plan
+        try:
+            used = definitions_for({e.header for e in edits}, root, project_includes(root)[0], extra)
+            definitions.update({(header, source): measure(source) for header, source in used.items()})
+            if args.verify or args.mode == "apply":
                 for unit in units:
-                    verify(plan, "as", "objcopy", extra, unit)
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                if args.mode == "apply":
-                    raise
-                failures[str(plan[0])] = str(error)
-            else:
-                verified.add(plan[0])
+                    verify(plan, "as", "objcopy", extra, used, unit)
+                verified.add(path)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            if args.mode == "apply":
+                raise
+            if args.verify:
+                failures[str(path)] = str(error)
     if args.mode == "apply":
         for path, _, before, _, _ in plans:
             if path.is_symlink() or path.read_bytes() != before.encode():
@@ -568,8 +638,7 @@ def main():
                 before.splitlines(keepends=True), after.splitlines(keepends=True),
                 fromfile=str(path), tofile=str(path)))
         results.append(row)
-    definitions = {e.header for _, _, _, _, edits in plans for e in edits}
-    definition_cost = sum(measure((LIBRARY / name).read_text()) for name in definitions)
+    definition_cost = sum(definitions.values())
     report = {"mode": args.mode, "unit": args.encoding or "bytes", "files_scanned": len(paths) - len(skipped),
               "skipped": skipped, "saved": sum(r["saved"] for r in results), "files": results,
               "definition_cost": definition_cost, "verified_saved": sum(r["saved"] for r in results if r["verified"]),
