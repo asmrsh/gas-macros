@@ -1002,6 +1002,27 @@ gas_equ ABI_, "SYS_MAP, 9", "RW, 1 | 2", "FLAGS, (1 << 5) | 2"
         self.cli("apply", succeeds=False)
         self.assertEqual(self.file.read_text(), SOURCE)
 
+    def test_workspace_keeps_each_project_include_context(self):
+        first, second = (self.root / "libraries" / name for name in ("first", "second"))
+        for directory in (first, second, self.root / "build/generated"):
+            (directory / "include/gas-macros").mkdir(parents=True)
+            (directory / "asmr.toml").write_text(f'[package]\nname="{directory.name}"\n')
+            (directory / "source.inc").write_text(SOURCE)
+            for name in ("elf.inc", "equ.inc", "nop.inc"):
+                (directory / "include/gas-macros" / name).symlink_to(HEADERS / "gas-macros" / name)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "add", "--", "libraries", "build"], cwd=self.root, check=True)
+        (first / "untracked.inc").write_text(SOURCE)
+        self.file = self.root
+
+        report = self.cli("scan", "--workspace", "--verify", "--installed-only")
+        self.assertEqual(report["projects_scanned"], 2)
+        self.assertEqual(report["files_scanned"], 2)
+        self.assertEqual([Path(item["project"]) for item in report["files"]], [first, second])
+        self.assertTrue(all(item["verified"] for item in report["files"]))
+        self.assertTrue(all((directory / "source.inc").read_text() == SOURCE for directory in (first, second)))
+        self.assertIn("requires scan", self.cli("apply", "--workspace", succeeds=False))
+
     def test_inline_comments_survive_macro_rewrites(self):
         pushes = "    pushq %r12\n    pushq %r13\n    pushq %r14\n"
         documented = pushes.replace("%r13", "%r13  # Preserve the caller's state")
