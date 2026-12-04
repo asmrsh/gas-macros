@@ -718,6 +718,28 @@ other: .asciz "with NUL"
         self.assertIn("gas_clear_qwords " + ", ".join(["counter(%rip), -8(%rsp), (%rdi)"] * 3), output)
         self.assertEqual(self.cli("scan", "--clear")["files"], [])
 
+    def test_locked_clear_qwords_uses_only_the_dedicated_rule(self):
+        name = "gas-macros/gas_clear_qwords"
+        header = self.root / ".asmr/include/asmr-reuse" / (name + ".inc")
+        header.parent.mkdir(parents=True)
+        guard = b"ASMR_REUSE_" + hashlib.sha256(b"gas-macros::gas_clear_qwords").hexdigest()[:24].encode()
+        definition = (HEADERS / "gas-macros/clear.inc").read_bytes().replace(b"GAS_MACROS_CLEAR_INC", guard)
+        header.write_bytes(definition)
+        (self.root / "asmr.reuse.lock").write_text(json.dumps({"versions": {"gas-macros": "0.1.10"}, "files": [
+            {"kind": "inc", "name": name, "sha256": hashlib.sha256(definition).hexdigest()},
+        ]}))
+        register_moves = ".equ O_RDONLY, 0\n" + "    movq $O_RDONLY, %rsi\n" * 6
+        stores = "".join(f"    movq $0, {offset}(%rdi)\n" for offset in range(0, 64, 8))
+        self.file.write_text(".text\n" + register_moves + stores + "    ret\n")
+        self.assertEqual(self.cli("scan", "--locked", "--verify")["files"], [])
+        report = self.cli("apply", "--locked", "--clear")
+        candidate, = report["files"]
+        self.assertEqual(candidate["rules"], {"gas_clear_qwords": 1})
+        self.assertTrue(candidate["verified"])
+        text = self.file.read_text()
+        self.assertIn(register_moves, text)
+        self.assertIn("gas_clear_qwords 0(%rdi), 8(%rdi)", text)
+
     def test_string_tables_preserve_labels_without_importing_headers(self):
         names = ("movq", "movl", "cmpq", "cmpl", "testq")
         regs = ("rax", "rbx", "rcx", "rdx", "r8")

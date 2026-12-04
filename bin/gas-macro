@@ -335,7 +335,9 @@ def discover_locked_templates(root, headers, extra, excluded):
     candidates = defaultdict(list)
     for header in sorted(headers):
         macro = Path(header).stem
-        if macro in excluded:
+        # The dedicated rule requires a run of memory stores. Generic vararg
+        # matching would also accept register moves and singleton stores.
+        if macro in excluded or header == f"{SPARSE_PREFIX}gas-macros/gas_clear_qwords.inc":
             continue
         lines = locked_source(root, header, headers, extra).splitlines()
         starts = matching_declarations(lines, macro)
