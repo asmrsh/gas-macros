@@ -229,6 +229,9 @@ This rule preserves the entry labels and declarations. Its ELF check compares
 code, data, symbols, groups and relocation targets even when the assembler
 reorders symbol indexes. Use a current ASMR and ASFF for `--api-check` and
 `--asff-check` on these lists.
+Use `--rust-call-aliases` on generated Rust assembly to abbreviate repeated
+direct calls to a local Rust function. The tool derives a readable GAS alias
+using GNU `c++filt`, then verifies emitted code, symbols and relocations.
 The report also gives net savings after reading those definitions. Verified
 net savings count only the definitions needed by verified rewrites.
 Add `--net-positive` to skip groups that would cost more than they save.

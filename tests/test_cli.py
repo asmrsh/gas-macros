@@ -55,6 +55,29 @@ class MacroCLI(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         return result.stderr
 
+    def test_rust_call_aliases_keep_symbols_and_skip_public_or_indirect_calls(self):
+        private = "_RNvNtCs20BMoXMH99Z_6blake35sse4117compress_in_place"
+        public = "_RNvNtCs20BMoXMH99Z_6blake34sse217compress_in_place"
+        data = [
+            ".text\n",
+            f".globl {public}\n",
+            *(f"    callq {private}\n" for _ in range(4)),
+            *(f"    callq {public}\n" for _ in range(3)),
+            f"    callq *{private}@GOTPCREL(%rip)\n",
+            f"{private}:\n    ret\n",
+            f"{public}:\n    ret\n",
+        ]
+        self.file.write_text("".join(data))
+        result, = self.cli("apply", "--rust-call-aliases", "--only-rule", "rust_call_aliases")["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["rules"], {"rust_call_aliases": 1})
+        rewritten = self.file.read_text()
+        self.assertEqual(rewritten.count("callq .Lrust_sse41_compress_in_place\n"), 4)
+        self.assertEqual(rewritten.count(f"callq {public}\n"), 3)
+        self.assertIn(f".Lrust_sse41_compress_in_place:\n{private}:\n", rewritten)
+        self.assertIn(f"    callq *{private}@GOTPCREL(%rip)\n", rewritten)
+        self.assertEqual(self.cli("scan", "--rust-call-aliases")["files"], [])
+
     def test_group_globals_preserves_comdat_and_named_relocations(self):
         header = r'''.macro .gas_comdat symbol
     .section .text.\symbol,"axG",@progbits,\symbol,comdat
