@@ -129,6 +129,10 @@ import cost and chooses non-overlapping substitutions within each group.
 Add `--vary-registers` to find sequences that use different general-purpose
 registers. A placeholder such as `%<r1:32>` means the 32-bit operand of register
 slot 1. The 64-bit operand in that family uses the same slot number.
+Add `--cross-project` to a discovery scan covering several projects to show
+only patterns shared by two or more directories with their own `asmr.toml`.
+The report prioritizes patterns by project count and shows distinct projects
+in its examples.
 
 On ASMR builds with task support, `asmr task macro` is also available from this checkout.
 

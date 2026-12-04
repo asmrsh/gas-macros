@@ -579,6 +579,23 @@ other:
         ])
         self.assertEqual(self.file.read_text(), before)
 
+    def test_discover_cross_project_ignores_repetition_within_one_package(self):
+        shared = ".text\n    xorq %rax, %rax\n    addq %rdx, %rax\n    ret\n"
+        local = ".text\n    incq %rdi\n    xorq %rax, %rax\n    ret\n"
+        first = self.root / "first"
+        second = self.root / "second"
+        for project in (first, second):
+            project.mkdir()
+            (project / "asmr.toml").write_text(f'[package]\nname = "{project.name}"\n')
+            (project / "shared.s").write_text(shared)
+        for i in range(3):
+            (first / f"local{i}.s").write_text(local)
+        self.file = first
+        (candidate,) = self.cli("scan", second, "--discover", "5", "--cross-project")["discovered"]
+        self.assertEqual(candidate["matches"], 2)
+        self.assertEqual(candidate["projects"], 2)
+        self.assertEqual(candidate["examples"], [f"{first}/shared.s:2", f"{second}/shared.s:2"])
+
     def test_mmap_template_preserves_the_syscall(self):
         self.file.write_text("""
 .text

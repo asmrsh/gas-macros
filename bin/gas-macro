@@ -773,29 +773,47 @@ def write_file(path, before, after):
             temp_path.unlink(missing_ok=True)
 
 
-def summary(patterns, limit):
+def summary(patterns, limit, cross_project=False):
+    @cache
+    def package_root(file):
+        return next((p for p in file.parents if (p / "asmr.toml").is_file()), None)
+
+    min_matches = 2 if cross_project else 3
+    min_projects = 2 if cross_project else 0
     ranked = []
     for block, occurrences in patterns.items():
         end = {}
         actual = []
         for file, start in occurrences:
+            if cross_project and package_root(file) is None:
+                continue
             if start >= end.get(file, 0):
                 actual.append((file, start))
                 end[file] = start + len(block)
-        if len(actual) >= 3:
-            ranked.append(((len(actual) - 1) * len(block), block, actual))
-    ranked.sort(key=lambda row: (-row[0], -len(row[1]), row[1]))
+        projects = len({package_root(file) for file, _ in actual}) if cross_project else 0
+        if len(actual) >= min_matches and projects >= min_projects:
+            ranked.append((projects, (len(actual) - 1) * len(block), block, actual))
+    ranked.sort(key=lambda row: (-row[0], -row[1], -len(row[2]), row[2]))
     covered = defaultdict(set)
     report = []
-    for _, block, actual in ranked:
+    for _, _, block, actual in ranked:
         available = [(p, n) for p, n in actual
                      if covered[p].isdisjoint(range(n, n + len(block)))]
-        if len(available) < 3:
+        if len(available) < min_matches:
             continue
+        examples = [f"{p}:{n + 1}" for p, n in available[:3]]
+        row = {"matches": len(available), "pattern": block, "examples": examples}
+        if cross_project:
+            samples = {}
+            for file, start in available:
+                samples.setdefault(package_root(file), f"{file}:{start + 1}")
+            if len(samples) < min_projects:
+                continue
+            row["projects"] = len(samples)
+            row["examples"] = list(samples.values())[:3]
         for p, n in available:
             covered[p].update(range(n, n + len(block)))
-        report.append({"matches": len(available), "pattern": block,
-                       "examples": [f"{p}:{n + 1}" for p, n in available[:3]]})
+        report.append(row)
         if len(report) == limit:
             break
     return report
@@ -808,6 +826,7 @@ def main():
     parser.add_argument("--encoding", help="measure with a tiktoken encoding (default: UTF-8 bytes)")
     parser.add_argument("--discover", type=int, default=0, metavar="N", help="show up to N recurring instruction templates")
     parser.add_argument("--vary-registers", action="store_true", help="group discovery patterns that differ only in register names")
+    parser.add_argument("--cross-project", action="store_true", help="report patterns shared by at least two ASMR projects")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--diff", action="store_true")
     parser.add_argument("--verify", action="store_true", help="resolve constants and compare ELF in a read-only scan")
@@ -823,8 +842,10 @@ def main():
     parser.add_argument("--unit", type=Path, action="append", default=[],
                         help="verify a header through a GAS source that directly includes it (repeatable)")
     args = parser.parse_intermixed_args()
-    if args.vary_registers and (args.mode != "scan" or args.discover <= 0):
-        parser.error("--vary-registers requires scan --discover N")
+    if args.mode != "scan" or args.discover <= 0:
+        for enabled, flag in ((args.vary_registers, "--vary-registers"), (args.cross_project, "--cross-project")):
+            if enabled:
+                parser.error(f"{flag} requires scan --discover N")
     measure = lambda s: len(s.encode())
     if args.encoding:
         import tiktoken
@@ -960,7 +981,7 @@ def main():
               "verified_saved": verified_saved, "verified_definition_cost": verified_cost,
               "verified_net_saved": verified_saved - verified_cost,
               "verification_errors": failures,
-              "discovered": summary(patterns, args.discover) if patterns is not None else []}
+              "discovered": summary(patterns, args.discover, args.cross_project) if patterns is not None else []}
     if args.json:
         print(json.dumps(report, ensure_ascii=True, indent=2))
     else:
@@ -978,7 +999,8 @@ def main():
         for failure in failures.values():
             print(failure, file=sys.stderr)
         for item in report["discovered"]:
-            print(f'{item["matches"]}x ' + " / ".join(item["pattern"]))
+            scope = f' across {item["projects"]} projects' if "projects" in item else ""
+            print(f'{item["matches"]}x{scope} ' + " / ".join(item["pattern"]))
             print("  " + ", ".join(item["examples"]))
 
 
