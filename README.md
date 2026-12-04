@@ -148,6 +148,9 @@ Use `gas-macro apply --workspace DIRECTORY --net-positive --encoding o200k_base`
 to apply verified edits across projects. Workspace apply uses each project's
 available dependencies and skips source files with staged or unstaged Git edits.
 The JSON report lists skipped edits under `skipped_modified`.
+Add `--asff-check` to lint the proposed assembly units before writing.
+Set `ASMR_ASFF` to select the checker used by the project. A checker failure
+aborts apply before any source files are written.
 Pass `--only-rule NAME` to limit a scan or apply to a rule shown in the report.
 Repeat it to select several rules. Optional rules still use their feature flags,
 for example `--strings --only-rule irp_asciz`.

@@ -66,6 +66,31 @@ class MacroCLI(unittest.TestCase):
         self.assertIn(".equ DEMO_ONE, 1", content)
         self.assertNotIn("gas_enum", content)
 
+    def test_asff_check_rejects_batch_before_writing(self):
+        self.file.unlink()
+        (self.root / "asmr.toml").write_text('[package]\nname="demo"\n')
+        first, second = (self.root / name for name in ("first.s", "second.s"))
+        first.write_text(SOURCE)
+        second.write_text(SOURCE)
+        checker = self.root / "asff"
+        checker.write_text("""#!/bin/sh
+test "$1" = check && test "$2" = --no-asm || exit 2
+grep -q '^    gas_nop5$' "$3" || exit 3
+case "$3" in
+    */second.s) printf '%s: ASFF fixture rejected this unit\n' "$3"; exit 1 ;;
+esac
+""")
+        checker.chmod(0o755)
+        self.file = self.root
+        flags = ("--workspace", "--asff-check", "--only-rule", "gas_nop5", "-I", HEADERS)
+        with patch.dict(os.environ, ASMR_ASFF=str(checker)):
+            report = self.cli("scan", *flags)
+            self.assertEqual([row["verified"] for row in report["files"]], [True, False])
+            self.assertIn(str(second), report["verification_errors"][str(second)])
+            self.assertIn("ASFF fixture rejected this unit", self.cli("apply", *flags, succeeds=False))
+        self.assertEqual(first.read_text(), SOURCE)
+        self.assertEqual(second.read_text(), SOURCE)
+
     def test_scan_apply_and_idempotence(self):
         report = self.cli("scan", "--diff")
         self.assertGreater(report["saved"], 0)

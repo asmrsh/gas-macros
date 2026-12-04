@@ -1206,6 +1206,25 @@ def verify_api(plan, asmr):
         raise ValueError(f"{path}: generated API differs\n{diff.rstrip()}")
 
 
+def verify_asff(sources, root, unit, extra, asff):
+    with tempfile.TemporaryDirectory(prefix="gas-macro-asff-") as temp:
+        overlay = Path(temp)
+        unit = unit.resolve()
+        sources = {path.resolve(): source for path, source in sources.items()}
+        if sources.keys() == {unit}:
+            source = sources[unit]
+        else:
+            source, _ = unit_source(sources, root, unit, overlay, extra)
+        candidate = overlay / "candidate" / unit.name
+        candidate.parent.mkdir()
+        candidate.write_text(source, errors="surrogateescape")
+        result = subprocess.run([asff, "check", "--no-asm", candidate], cwd=root, text=True,
+                                capture_output=True, timeout=20, check=False)
+        if result.returncode:
+            detail = (result.stdout + result.stderr).strip().replace(str(candidate), str(unit))
+            raise ValueError(f"{unit}: ASFF rejected the replacement\n{detail}")
+
+
 def write_file(path, before, after):
     mode = path.stat().st_mode
     temp_path = None
@@ -1287,6 +1306,7 @@ def main():
     parser.add_argument("--diff", action="store_true")
     parser.add_argument("--verify", action="store_true", help="resolve constants and compare ELF in a read-only scan")
     parser.add_argument("--api-check", action="store_true", help="also compare the generated asmr api contracts")
+    parser.add_argument("--asff-check", action="store_true", help="also run ASFF on the proposed assembly units")
     parser.add_argument("--macro", metavar="PACKAGE::MACRO", action="append", default=[],
                         help="use an additional GAS macro template from asmr.reuse.lock")
     parser.add_argument("--locked", action="store_true", help="discover macro templates in installed locked exports")
@@ -1311,13 +1331,18 @@ def main():
     workspace_apply = args.workspace and args.mode == "apply"
     if workspace_apply:
         args.verify = args.installed_only = True
-    if (args.local or args.api_check or args.callers) and args.mode == "scan":
+    if args.local or args.api_check or args.asff_check or args.callers:
         args.verify = True
     asmr = shutil.which(os.environ.get("ASMR_API", "asmr")) if args.api_check else None
     if args.api_check and asmr is None:
         parser.error("--api-check requires asmr on PATH or ASMR_API pointing to the executable")
     if asmr is not None:
         asmr = Path(asmr).absolute()
+    asff = shutil.which(os.environ.get("ASMR_ASFF", "asff")) if args.asff_check else None
+    if args.asff_check and asff is None:
+        parser.error("--asff-check requires asff on PATH or ASMR_ASFF pointing to the executable")
+    if asff is not None:
+        asff = Path(asff).absolute()
     if args.mode != "scan" or args.discover <= 0:
         for enabled, flag in ((args.vary_registers, "--vary-registers"), (args.vary_targets, "--vary-targets"),
                               (args.cross_project, "--cross-project"), (args.min_instructions, "--min-instructions"),
@@ -1344,7 +1369,7 @@ def main():
     failures = {}
     extra = [p.resolve() for p in args.includes]
     caller_units = {}
-    if (args.workspace and args.verify) or args.callers:
+    if (args.workspace and args.verify) or args.callers or (args.asff_check and not args.unit):
         unit_paths = paths
         if not args.workspace:
             projects = {project_root(path.parent) for path in paths if path.suffix == ".inc"}
@@ -1479,13 +1504,16 @@ def main():
                 for unit in affected_units:
                     verified_by_unit[unit].append(plan)
     for unit, group in verified_by_unit.items():
-        if len(group) < 2:
+        if len(group) < 2 and asff is None:
             continue
         before = {path: source for path, _, source, _, _ in group}
         after = {path: source for path, _, _, source, _ in group}
         used = dict(item for path in before for item in per_file_definitions[path])
         try:
-            verify((before, after), group[0][1], unit, extra, used)
+            if len(group) > 1:
+                verify((before, after), group[0][1], unit, extra, used)
+            if asff is not None:
+                verify_asff(after, group[0][1], unit, extra, asff)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             if args.mode == "apply":
                 raise
