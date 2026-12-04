@@ -68,6 +68,19 @@ RUST_SIZE_MACRO = r""".macro gas_rust_size symbol, end
     .size \symbol, \end-\symbol
 .endm
 """
+CFI_CFA_OFFSET = re.compile(r"\.cfi_def_cfa_offset\s+(0|[1-9][0-9]*)")
+CFI_REGISTER_OFFSET = re.compile(rf"\.cfi_offset\s+({REGISTER}),\s*({INTEGER})")
+CFI_SAVE_MACRO = r""".macro gas_cfi_save reg=%rbp, cfa=16
+    .cfi_def_cfa_offset \cfa
+    .cfi_offset \reg, -\cfa
+.endm
+"""
+CFI_OFFSETS_MACRO = r""".macro gas_cfi_offsets offsets:vararg
+    .irp offset, \offsets
+        .cfi_offset \offset
+    .endr
+.endm
+"""
 GUARDED_EQU = re.compile(rf"\.ifndef ({SYMBOL})\n\.equ \1, ({INTEGER})\n\.endif\n")
 OPEN = re.compile(r"\.(?:if\w*|macro|irp|irpc|rept)(?:\s|$)")
 CLOSE = re.compile(r"\.(?:endif|endm|endr)(?:\s|$)")
@@ -831,7 +844,6 @@ def group_rust_calls(lines, visible, insert, newline, measure):
 
 
 def group_rust_declarations(lines, visible, insert, newline, measure):
-    source = "".join(lines)
     sections, sizes = {}, {}
     for i in range(insert, len(lines)):
         current = visible[i] or ""
@@ -852,9 +864,41 @@ def group_rust_declarations(lines, visible, insert, newline, measure):
                 sections[i] = (end + 1, f"    gas_rust_section {section[2]}{options}{newline}")
         elif size := RUST_SIZE.fullmatch(current):
             sizes[i] = (i + 1, f"    gas_rust_size {size[1]}, {size[2]}{newline}")
+    return group_local_macros(lines, insert, newline, measure, "rust_declarations", (
+        ("gas_rust_section", RUST_SECTION_MACRO, sections), ("gas_rust_size", RUST_SIZE_MACRO, sizes),
+    ))
+
+
+def group_cfi_runs(lines, visible, insert, newline, measure):
+    saves, offsets = {}, {}
+    i = insert
+    while i < len(lines):
+        current = visible[i] or ""
+        if (cfa := CFI_CFA_OFFSET.fullmatch(current)) and i + 1 < len(lines):
+            saved = CFI_REGISTER_OFFSET.fullmatch(visible[i + 1] or "")
+            if saved and saved[2] == "-" + cfa[1]:
+                arguments = "" if (saved[1], cfa[1]) == ("%rbp", "16") else f" {saved[1]}, {cfa[1]}"
+                saves[i] = (i + 2, f"    gas_cfi_save{arguments}{newline}")
+                i += 2
+                continue
+        start = i
+        rows = []
+        while i < len(lines) and (offset := CFI_REGISTER_OFFSET.fullmatch(visible[i] or "")):
+            rows.append(f'"{offset[1]}, {offset[2]}"')
+            i += 1
+        if len(rows) > 1:
+            offsets[start] = (i, f"    gas_cfi_offsets {', '.join(rows)}{newline}")
+        if not rows:
+            i += 1
+    return group_local_macros(lines, insert, newline, measure, "cfi_runs", (
+        ("gas_cfi_save", CFI_SAVE_MACRO, saves), ("gas_cfi_offsets", CFI_OFFSETS_MACRO, offsets),
+    ))
+
+
+def group_local_macros(lines, insert, newline, measure, rule, groups):
+    source = "".join(lines)
     definitions, cleanups, changes = [], [], {}
-    for name, macro, edits in (("gas_rust_section", RUST_SECTION_MACRO, sections),
-                               ("gas_rust_size", RUST_SIZE_MACRO, sizes)):
+    for name, macro, edits in groups:
         if not edits or name in source:
             continue
         definition = macro.replace("\n", newline) + newline
@@ -875,7 +919,7 @@ def group_rust_declarations(lines, visible, insert, newline, measure):
         result.append(text)
         cursor = last
     result.extend(cleanups)
-    return Edit(insert, end, "".join(result), None, "rust_declarations")
+    return Edit(insert, end, "".join(result), None, rule)
 
 
 def select_intervals(candidates):
@@ -934,7 +978,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             strings=False, tables=False, cases=False, local_header=None, installed_header=None, preserve_comments=False,
             vary_targets=False, min_instructions=3, unmatched=False, only_rules=(), suggest_imports=False,
             globals_list=False, vary_immediates=False, context_includes=None, include_groups=(),
-            rust_call_aliases=False, rust_declarations=False, data_runs=False):
+            rust_call_aliases=False, rust_declarations=False, data_runs=False, cfi_runs=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -1086,6 +1130,11 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                 candidates[None].append((saving, edit))
     if rust_declarations and (not only_rules or "rust_declarations" in only_rules):
         if edit := group_rust_declarations(lines, visible, insert, newline, measure):
+            saving = measure("".join(lines[edit.start:edit.end])) - measure(edit.text)
+            if saving > 0:
+                candidates[None].append((saving, edit))
+    if cfi_runs and (not only_rules or "cfi_runs" in only_rules):
+        if edit := group_cfi_runs(lines, visible, insert, newline, measure):
             saving = measure("".join(lines[edit.start:edit.end])) - measure(edit.text)
             if saving > 0:
                 candidates[None].append((saving, edit))
@@ -1726,6 +1775,8 @@ def main():
     parser.add_argument("--tables", action="store_true", help="group repeated symbol tables with a GAS .irp")
     parser.add_argument("--data-runs", action="store_true",
                         help="pack consecutive integer data directives of the same width")
+    parser.add_argument("--cfi-runs", action="store_true",
+                        help="group repeated stack unwind directives into local GAS macros")
     parser.add_argument("--globals", action="store_true", help="group ELF function exports into GAS .globl lists")
     parser.add_argument("--rust-call-aliases", action="store_true",
                         help="shorten repeated direct calls to local Rust symbols with GAS aliases")
@@ -1918,7 +1969,8 @@ def main():
                                        globals_list=args.globals, vary_immediates=args.vary_immediates,
                                        context_includes=context_headers[root], include_groups=include_groups(root),
                                        rust_call_aliases=args.rust_call_aliases,
-                                       rust_declarations=args.rust_declarations, data_runs=args.data_runs)
+                                       rust_declarations=args.rust_declarations, data_runs=args.data_runs,
+                                       cfi_runs=args.cfi_runs)
         if before != after and not (args.skip_failed and str(path) in failures):
             if args.skip_failed and args.net_positive:
                 try:

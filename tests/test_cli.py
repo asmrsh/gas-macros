@@ -55,6 +55,24 @@ class MacroCLI(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         return result.stderr
 
+    def test_cfi_runs_keep_offsets_on_the_original_instruction_boundaries(self):
+        saved = "    .cfi_def_cfa_offset 16\n    .cfi_offset %rbp, -16\n"
+        other = "    .cfi_def_cfa_offset 16\n    .cfi_offset %rbp, -8\n"
+        offsets = "    .cfi_offset %rbx, -24\n    .cfi_offset %r12, -32\n    .cfi_offset %r13, -40\n"
+        self.file.write_text(".text\n"
+                             + "".join(f"routine_{i}:\n    .cfi_startproc\n    pushq %rbp\n"
+                                       + saved + "    nop\n" + offsets
+                                       + "    popq %rbp\n    ret\n    .cfi_endproc\n" for i in range(10))
+                             + "untouched:\n    .cfi_startproc\n" + other + "    ret\n    .cfi_endproc\n")
+        result, = self.cli("apply", "--cfi-runs", "--only-rule", "cfi_runs")["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["rules"], {"cfi_runs": 1})
+        output = self.file.read_text()
+        self.assertEqual(output.count("    pushq %rbp\n    gas_cfi_save\n    nop\n"), 10)
+        self.assertEqual(output.count('    gas_cfi_offsets "%rbx, -24", "%r12, -32", "%r13, -40"\n'), 10)
+        self.assertIn(other, output)
+        self.assertEqual(self.cli("scan", "--cfi-runs")["files"], [])
+
     def test_data_runs_pack_integer_rows_without_crossing_layout_boundaries(self):
         self.file.write_text(
             ".section .rodata\n.Lfirst:\n"

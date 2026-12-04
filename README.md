@@ -226,6 +226,9 @@ list keeps entry order and trailing zero sentinels without adding a header.
 Use `--data-runs` to pack consecutive integer literals with the same data
 directive into short rows. Labels, alignment directives and symbolic entries
 stay in place.
+Use `--cfi-runs` to group adjacent CFA and saved-register directives into
+local GAS macros. Their positions relative to machine instructions stay the
+same, and ELF verification checks the emitted unwind records byte for byte.
 Use `--globals` to group public COMDAT declarations or compiler-generated
 per-function ELF declarations into native `.globl` lists.
 This rule preserves the entry labels and declarations. Its ELF check compares
