@@ -23,4 +23,18 @@
     js \target
 .endm
 
+# gas-macro: match
+# asmr-api: in: test width, register, branch target | clobber: flags | ret: jumps when the signed value is negative
+.macro gas_test_jl width, value, target
+    test\width\() \value, \value
+    jl \target
+.endm
+
+# gas-macro: match
+# asmr-api: in: test width, register, branch target | clobber: flags | ret: jumps when the signed value is nonpositive
+.macro gas_test_jle width, value, target
+    test\width\() \value, \value
+    jle \target
+.endm
+
 .endif

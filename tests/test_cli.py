@@ -321,20 +321,24 @@ other: .asciz "with NUL"
                       self.file.read_text())
 
     def test_test_branch_preserves_width_operands_and_jump_encoding(self):
-        untouched = "    testq %rdi, %rsi\n    jz 1f\n    testq %rdi, %rdi\n    jl 1f\n"
+        untouched = "    testq %rdi, %rsi\n    jz 1f\n    testq %rdi, %rdi\n    jg 1f\n"
         self.file.write_text(".text\n" + untouched + (
             "    testb %dil, %dil\n    je    1f\n"
             "    testl %ecx, %ecx\n    jne   1f\n"
             "    testq %rax, %rax\n    js    1f\n"
+            "    testw %ax, %ax\n    jl    1f\n"
+            "    testq %rbx, %rbx\n    jle   1f\n"
         ) * 12 + "1:\n    ret\n")
         report = self.cli("apply", "-I", HEADERS)
-        self.assertEqual(report["files"][0]["rules"], {f"gas_test_{j}": 12 for j in ("jnz", "js", "jz")})
+        self.assertEqual(report["files"][0]["rules"], {f"gas_test_{j}": 12 for j in ("jnz", "js", "jz", "jl", "jle")})
         self.assertTrue(report["files"][0]["verified"])
         source = self.file.read_text()
         self.assertIn(untouched, source)
         self.assertIn("    gas_test_jz b, %dil, 1f\n"
                       "    gas_test_jnz l, %ecx, 1f\n"
-                      "    gas_test_js q, %rax, 1f\n", source)
+                      "    gas_test_js q, %rax, 1f\n"
+                      "    gas_test_jl w, %ax, 1f\n"
+                      "    gas_test_jle q, %rbx, 1f\n", source)
 
     def test_branch_templates_keep_memory_operands_and_order(self):
         self.file.write_text(r"""
@@ -890,6 +894,27 @@ other: .asciz "with NUL"
         self.assertEqual(candidate["matches"], 2)
         self.assertEqual(candidate["projects"], 2)
         self.assertEqual(candidate["examples"], [f"{first}/shared.s:2", f"{second}/shared.s:2"])
+
+    def test_discover_short_patterns_with_local_branch_targets(self):
+        self.file.write_text(".text\n    testq %rax, %rax\n    jz .Lfirst\n.Lfirst:\n    ret\n"
+                             ".Lb:\n    testq %rbx, %rbx\n    je .Lsecond\n.Lsecond:\n    ret\n"
+                             ".Lc:\n    testq %rcx, %rcx\n    jz 1f\n1:\n    ret\n"
+                             ".Ld:\n    testq %rdx, %rdx\n    jz external\n")
+        options = ("--discover", "5", "--vary-registers", "--vary-targets")
+        self.assertEqual(self.cli("scan", *options)["discovered"], [])
+        (pattern,) = self.cli("scan", *options, "--min-instructions", "2")["discovered"]
+        self.assertEqual(pattern["matches"], 3)
+        self.assertEqual(pattern["pattern"], ["testq %<r1:64>, %<r1:64>", "je <target1>"])
+        self.assertEqual(self.cli("scan", *options, "--min-instructions", "2", "--unmatched")["discovered"], [])
+
+        same = "{target}_start:\n    cmpq $1, %rax\n    je {target}\n    cmpq $2, %rax\n    je {other}\n{target}:\n    ret\n"
+        self.file.write_text(".text\n" + "".join(same.format(target=f".Lcase{i}", other=f".Lcase{i}")
+                                                    for i in range(3))
+                             + same.format(target=".Ldifferent", other=".Lnot_same"))
+        patterns = self.cli("scan", *options, "--min-instructions", "4")["discovered"]
+        self.assertEqual(len(patterns), 1)
+        self.assertEqual(patterns[0]["matches"], 3)
+        self.assertEqual(patterns[0]["pattern"][1::2], ["je <target1>"] * 2)
 
     def test_dec_accumulate_preserves_operand_order(self):
         step = "    imulq $10, %rax, %rax\n    addq %rcx, %rax\n    incq %rdi\n"

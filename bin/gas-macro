@@ -59,6 +59,7 @@ JCC_ALIASES = {
 }
 DIRECT_BRANCHES = {"ja", "jae", "jb", "jbe", "je", "jg", "jge", "jl", "jle", "jmp",
                    "jne", "jno", "jnp", "jns", "jo", "jp", "js"}
+LOCAL_BRANCH = re.compile(r"(j[a-z]+) (\.L[A-Za-z0-9_.$]+|[0-9]+[fb])")
 JUMP_EQUAL = re.compile(rf"j(?:e|z)\s+({BRANCH_TARGET})")
 BRANCH_CALL = re.compile(rf"gas_je_any\s+([bwlq])\s*,\s*(%[a-z][a-z0-9]*)\s*,\s*({BRANCH_TARGET})\s*,\s*(.+)")
 WS_BRANCHES = {
@@ -486,10 +487,11 @@ def branch_cases(lines, start):
             yield directive, len(cases), "gas_je_cases"
 
 
-def discover(lines, path, found, vary_registers):
-    for i in range(len(lines) - 2):
+def discover(lines, path, found, vary_registers, vary_targets, min_instructions, matched_ends):
+    for i in range(len(lines) - min_instructions + 1):
         block = []
         registers = {}
+        targets = {}
 
         def register_slot(match):
             alias = GPR_ALIAS.get(match[1])
@@ -503,8 +505,11 @@ def discover(lines, path, found, vary_registers):
             if not line or not INSTRUCTION.fullmatch(line) or line.endswith(":"):
                 break
             normalized = RIP.sub("<symbol>", " ".join(canonical_branch(line).split()))
+            if vary_targets and (branch := LOCAL_BRANCH.fullmatch(normalized)) and branch[1] in DIRECT_BRANCHES:
+                slot = targets.setdefault(branch[2], len(targets) + 1)
+                normalized = f"{branch[1]} <target{slot}>"
             block.append(REGISTER_TOKEN.sub(register_slot, normalized) if vary_registers else normalized)
-            if len(block) >= 3:
+            if len(block) >= min_instructions and i + len(block) > matched_ends.get(i, i):
                 found[tuple(block)].append((path, i))
 
 
@@ -640,14 +645,13 @@ def select_intervals(candidates):
 
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
             sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False,
-            strings=False, tables=False, cases=False, local_header=None, installed_header=None, preserve_comments=False):
+            strings=False, tables=False, cases=False, local_header=None, installed_header=None, preserve_comments=False,
+            vary_targets=False, min_instructions=3, unmatched=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
     instruction_notes = {} if preserve_comments else None
     visible = list(code_lines(lines, insert, wrapped, argument_notes, instruction_notes))
-    if found is not None:
-        discover(visible, path, found, vary_registers)
     imported = {}
     for index, line in enumerate(visible):
         if line and (match := LITERAL_INCLUDE.fullmatch(line)):
@@ -733,6 +737,16 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             if line and line.startswith("movq"):
                 groups["gas-macros/args.inc"].extend((i, length, text, name)
                                                    for length, text, name in saved_arguments(arguments_view, i))
+
+    if found is not None:
+        matched_ends = {}
+        if unmatched:
+            for matches in groups.values():
+                for start, length, _, _ in matches:
+                    end = start + length
+                    for line in range(start, end):
+                        matched_ends[line] = max(matched_ends.get(line, line), end)
+        discover(visible, path, found, vary_registers, vary_targets, min_instructions, matched_ends)
 
     def render(edits):
         result = list(lines)
@@ -1090,6 +1104,9 @@ def main():
     parser.add_argument("--net-positive", action="store_true", help="keep only edits that pay for their macro definitions")
     parser.add_argument("--discover", type=int, default=0, metavar="N", help="show up to N recurring instruction templates")
     parser.add_argument("--vary-registers", action="store_true", help="group discovery patterns that differ only in register names")
+    parser.add_argument("--vary-targets", action="store_true", help="group discovery patterns with renamed local branch targets")
+    parser.add_argument("--min-instructions", type=int, choices=range(2, 6), help="minimum discovery pattern size (default: 3)")
+    parser.add_argument("--unmatched", action="store_true", help="exclude discovery sequences covered by an existing macro match")
     parser.add_argument("--cross-project", action="store_true", help="report patterns shared by at least two ASMR projects")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--diff", action="store_true")
@@ -1119,7 +1136,9 @@ def main():
     if asmr is not None:
         asmr = Path(asmr).absolute()
     if args.mode != "scan" or args.discover <= 0:
-        for enabled, flag in ((args.vary_registers, "--vary-registers"), (args.cross_project, "--cross-project")):
+        for enabled, flag in ((args.vary_registers, "--vary-registers"), (args.vary_targets, "--vary-targets"),
+                              (args.cross_project, "--cross-project"), (args.min_instructions, "--min-instructions"),
+                              (args.unmatched, "--unmatched")):
             if enabled:
                 parser.error(f"{flag} requires scan --discover N")
     measure = lambda s: len(s.encode())
@@ -1220,7 +1239,9 @@ def main():
                                        strings=args.strings, tables=args.tables, cases=args.cases,
                                        local_header=(lambda name: local_header(root, name)) if args.local else None,
                                        installed_header=(lambda name: installed_header(root, name))
-                                       if args.installed_only else None, preserve_comments=args.comments)
+                                       if args.installed_only else None, preserve_comments=args.comments,
+                                       vary_targets=args.vary_targets, min_instructions=args.min_instructions or 3,
+                                       unmatched=args.unmatched)
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))
             if args.net_positive:

@@ -95,9 +95,9 @@ In 0.1.10, `gas_space_tab_branch width, value, space, other` branches to `space`
 for a space and to `other` for any value besides space or tab. A tab falls through.
 The scanner recognizes equivalent character and numeric immediates in this sequence.
 
-`gas-macros/test-branch.inc` provides `gas_test_jz`, `gas_test_jnz` and
-`gas_test_js` for a register test followed by a conditional jump. Each takes
-the width (`b`, `w`, `l` or `q`), register and target. The scanner matches
+`gas-macros/test-branch.inc` provides `gas_test_jz`, `gas_test_jnz`,
+`gas_test_js`, `gas_test_jl` and `gas_test_jle` for a register test followed by a
+conditional jump. Each takes the width (`b`, `w`, `l` or `q`), register and target. The scanner matches
 the exact test and jump pair, including equivalent `je` and `jne` spellings.
 
 ```asm
@@ -178,6 +178,13 @@ Add `--cross-project` to a discovery scan covering several projects to show
 only patterns shared by two or more directories with their own `asmr.toml`.
 The report prioritizes patterns by project count and shows distinct projects
 in its examples.
+Use `--min-instructions 2` to include pairs, or raise the minimum up to five.
+Add `--vary-targets` to group local branch targets such as `.Ldone` and `1f`.
+Within one pattern, repeated targets share a placeholder and distinct targets
+keep distinct placeholders. These options affect discovery only.
+Add `--unmatched` to omit sequences already covered by a recognized macro
+template. Discovery can recognize a template even when the project has yet to
+install its exported header.
 
 On ASMR builds with task support, `asmr task macro` is also available from this checkout.
 
