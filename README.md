@@ -66,6 +66,11 @@ Use `gas_test_cstr suffix, mem_ends_with` when the first string is already in
 `%rdi`. It passes the address of `suffix` in `%rsi`, calls the predicate,
 and tests the 32-bit result. Follow it with `jz` or `jnz` as needed.
 
+`gas-macros/loop.inc` provides `gas_inc_jae %rcx, %r8, .Ldone`.
+It increments the 64-bit cursor in `%rcx`, compares it with the limit in
+`%r8` and jumps when the updated cursor is unsigned greater than or equal
+to the limit. The final flags are those of the comparison.
+
 `gas-macros/decimal.inc` provides `gas_dec_accumulate %rax, %rcx, %rdi`.
 It multiplies the accumulator by 10, adds an already decoded digit, and
 advances the cursor by one byte. The caller handles digit validation and

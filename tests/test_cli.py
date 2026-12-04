@@ -541,6 +541,22 @@ other: .asciz "with NUL"
                       "    gas_test_jl w, %ax, 1f\n"
                       "    gas_test_jle q, %rbx, 1f\n", source)
 
+    def test_loop_limit_preserves_operand_order_and_unsigned_branch(self):
+        untouched = "    incq %rcx\n    cmpq %rcx, %rax\n    jae 1f\n"
+        self.file.write_text(
+            ".text\n" + untouched
+            + ("    incq %rcx\n    cmpq 8(%rdi,%rsi,2), %rcx\n    jnb 1f\n" * 8)
+            + "1:\n    ret\n"
+        )
+        report = self.cli("apply", "--only-rule", "gas_inc_jae", "-I", HEADERS)
+        result, = report["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["rules"], {"gas_inc_jae": 8})
+        source = self.file.read_text()
+        self.assertIn(untouched, source)
+        self.assertIn('.include "gas-macros/loop.inc"\n', source)
+        self.assertEqual(source.count('gas_inc_jae %rcx, "8(%rdi,%rsi,2)", 1f'), 8)
+
     def test_branch_templates_keep_memory_operands_and_order(self):
         self.file.write_text(r"""
 .include "gas-macros/branch.inc"
