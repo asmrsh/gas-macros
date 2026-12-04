@@ -8,4 +8,14 @@
     jne \target
 .endm
 
+# Jump when an unsigned byte is outside the inclusive range.
+# gas-macro: match
+# asmr-api: in: low and high immediates without dollar prefixes, target, byte value default al | clobber: flags | ret: jumps when value is below low or above high
+.macro gas_byte_outside low, high, target, value=%al
+    cmpb $\low, \value
+    jb \target
+    cmpb $\high, \value
+    ja \target
+.endm
+
 .endif

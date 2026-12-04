@@ -658,6 +658,31 @@ other: .asciz "with NUL"
         self.assertIn('.include "gas-macros/loop.inc"\n', source)
         self.assertEqual(source.count('gas_inc_jae %rcx, "8(%rdi,%rsi,2)", 1f'), 8)
 
+    def test_byte_templates_keep_range_targets_and_the_cursor_operand(self):
+        untouched = "    cmpb $9, (%rdi)\n    jne 1f\n    incq %rsi\n"
+        different_targets = "    cmpb $1, %al\n    jb 1f\n    cmpb $3, %al\n    ja 2f\n"
+        self.file.write_text(
+            '.include "gas-macros/loop.inc"\n.include "gas-macros/compare-branch.inc"\n.text\n'
+            + untouched + different_targets
+            + "    cmpb $'x', (%rdi)\n    jnz 1f\n    incq %rdi\n"
+            + "    cmpb $'y', (%rsi)\n    jne 1f\n    incq %rsi\n"
+            + "    cmpb $'0', %al\n    jc 1f\n    cmpb $'9', %al\n    ja 1f\n"
+            + "    cmpb $'A', %dl\n    jb 1f\n    cmpb $'Z', %dl\n    ja 1f\n"
+            + "1:\n    ret\n2:\n    ret\n"
+        )
+        report = self.cli("apply", "-I", HEADERS, "--only-rule", "gas_byte_outside",
+                          "--only-rule", "gas_consume_byte")
+        result, = report["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["rules"], {"gas_byte_outside": 2, "gas_consume_byte": 2})
+        rewritten = self.file.read_text()
+        self.assertIn(untouched, rewritten)
+        self.assertIn(different_targets, rewritten)
+        self.assertIn("gas_consume_byte 'x', 1f\n", rewritten)
+        self.assertIn("gas_consume_byte 'y', 1f, %rsi\n", rewritten)
+        self.assertIn("gas_byte_outside '0', '9', 1f\n", rewritten)
+        self.assertIn("gas_byte_outside 'A', 'Z', 1f, %dl\n", rewritten)
+
     def test_branch_templates_keep_memory_operands_and_order(self):
         self.file.write_text(r"""
 .include "gas-macros/branch.inc"

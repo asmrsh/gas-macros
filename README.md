@@ -67,6 +67,8 @@ Use `gas_test_cstr suffix, mem_ends_with` when the first string is already in
 and tests the 32-bit result. Follow it with `jz` or `jnz` as needed.
 
 `gas-macros/loop.inc` provides `gas_inc_jae %rcx, %r8, .Ldone`.
+Use `gas_consume_byte 'x', .Lmismatch` to advance `%rdi` past one matching
+byte or branch without advancing. Pass a different cursor as the third operand.
 It also provides `gas_scan_line %rcx, %r8` to move the cursor to a newline or a signed exclusive bound. Supply the original numeric labels as the third and fourth arguments when replacing a loop that uses labels other than `1:` and `2:`.
 It increments the 64-bit cursor in `%rcx`, compares it with the limit in
 `%r8` and jumps when the updated cursor is unsigned greater than or equal
@@ -98,6 +100,9 @@ rewrites of two or more tests with different targets.
 `gas-macros/compare-branch.inc` provides
 `gas_raxne 4, .Lmismatch` to compare `%rax` against an immediate and
 branch on inequality. The comparison and its flags are preserved.
+Use `gas_byte_outside '0', '9', .Linvalid` to branch when `%al` is outside an
+inclusive unsigned range. Pass a different byte operand as the fourth argument.
+Both checks jump to the same target.
 
 From 0.1.9, `gas_je_space_tab width, value, target` compares space and tab.
 `gas_je_json_space width, value, target` compares space, tab, LF and CR.
