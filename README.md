@@ -74,6 +74,11 @@ and tests the 32-bit result. Follow it with `jz` or `jnz` as needed.
 Use `gas_consume_byte 'x', .Lmismatch` to advance `%rdi` past one matching
 byte or branch without advancing. Pass a different cursor as the third operand.
 It also provides `gas_scan_line %rcx, %r8` to move the cursor to a newline or a signed exclusive bound. Supply the original numeric labels as the third and fourth arguments when replacing a loop that uses labels other than `1:` and `2:`.
+
+The development version provides `gas_next2 %rcx, %r8, .Lloop` for loops
+that advance two cursors or counters before jumping back. The two increments
+run in source order and preserve CF. Use `--only-rule gas_next2` to match
+the exact sequence.
 It increments the 64-bit cursor in `%rcx`, compares it with the limit in
 `%r8` and jumps when the updated cursor is unsigned greater than or equal
 to the limit. The final flags are those of the comparison.

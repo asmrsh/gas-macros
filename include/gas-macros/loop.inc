@@ -10,6 +10,15 @@
     jae \target
 .endm
 
+# Advance two cursors or counters in order and continue at the target.
+# gas-macro: match
+# asmr-api: in: first 64-bit cursor, second 64-bit cursor, jump target | clobber: both cursors and flags except CF | ret: increments both operands in order and jumps to target
+.macro gas_next2 first, second, target
+    incq \first
+    incq \second
+    jmp \target
+.endm
+
 # Consume a byte at the cursor when it matches the immediate.
 # gas-macro: match
 # asmr-api: in: byte immediate without dollar prefix, mismatch target, 64-bit cursor default rdi | clobber: cursor on match and flags | ret: jumps on mismatch or advances cursor by one

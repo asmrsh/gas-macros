@@ -848,6 +848,18 @@ other: .asciz "with NUL"
         self.assertIn('.include "gas-macros/loop.inc"\n', source)
         self.assertEqual(source.count('gas_inc_jae %rcx, "8(%rdi,%rsi,2)", 1f'), 8)
 
+    def test_increment_pair_preserves_order_and_jump_direction(self):
+        body = ("1:\n    incq %rcx\n    incq %rdx\n    jmp 1b\n"
+                "    incq %rsi\n    incq %rsi\n    jmp .Ldone\n"
+                "    incq %rsi\n    incq %rdx\n    jne .Ldone\n.Ldone:\n    ret\n")
+        self.file.write_text('.include "gas-macros/loop.inc"\n.text\n' + body)
+        result, = self.cli("apply", "-I", HEADERS, "--only-rule", "gas_next2")["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["rules"], {"gas_next2": 2})
+        self.assertIn("    gas_next2 %rcx, %rdx, 1b\n"
+                      "    gas_next2 %rsi, %rsi, .Ldone\n"
+                      "    incq %rsi\n    incq %rdx\n    jne .Ldone\n", self.file.read_text())
+
     def test_byte_templates_keep_range_targets_and_the_cursor_operand(self):
         untouched = "    cmpb $9, (%rdi)\n    jne 1f\n    incq %rsi\n"
         different_targets = "    cmpb $1, %al\n    jb 1f\n    cmpb $3, %al\n    ja 2f\n"
