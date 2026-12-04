@@ -141,6 +141,8 @@ With `--verify`, workspace scans verify a candidate header through every tracked
 same-project `.s` file that reaches it through literal `.include` directives.
 JSON reports list those units. Headers with no callers in the scan are checked
 on their own.
+For selected headers, pass `--callers` to discover and verify their tracked
+assembly callers in the project. This also works with `apply`.
 Use `--installed-only` when scanning or applying across projects with different
 dependencies. It considers imports available on each project's include paths or
 listed in its sparse lock. A locked header still needs to pass verification.

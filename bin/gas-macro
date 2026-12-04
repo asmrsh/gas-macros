@@ -913,8 +913,11 @@ def include_tree(unit, read):
     return sources
 
 
-def workspace_header_units(paths, extra):
-    headers = {path.resolve(): path for path in paths if path.suffix == ".inc"}
+def header_units(paths, unit_paths, extra):
+    headers = defaultdict(dict)
+    for path in paths:
+        if path.suffix == ".inc":
+            headers[project_root(path.parent)][path.resolve()] = path
     if not headers:
         return {}
     units = defaultdict(set)
@@ -928,15 +931,16 @@ def workspace_header_units(paths, extra):
         source = path.read_text(errors="surrogateescape")
         return source, literal_includes(source, lambda name: resolve(root, name))
 
-    for path in paths:
-        if path.suffix != ".s":
+    for path in unit_paths:
+        if path.suffix != ".s" or path.is_symlink() or not path.is_file():
             continue
         root = project_root(path.parent)
+        targets = headers.get(root)
+        if not targets:
+            continue
         tree = include_tree(path.resolve(), lambda member: read(root, member))
-        for target in headers.keys() & tree.keys():
-            header = headers[target]
-            if project_root(header.parent) == root:
-                units[header].add(path)
+        for target in targets.keys() & tree.keys():
+            units[targets[target]].add(path)
     return {header: sorted(callers) for header, callers in units.items()}
 
 
@@ -1225,12 +1229,15 @@ def main():
     parser.add_argument("--tables", action="store_true", help="group repeated symbol tables with a GAS .irp")
     parser.add_argument("--cases", action="store_true", help="group equality branches that jump to different targets")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
-    parser.add_argument("--unit", type=Path, action="append", default=[],
-                        help="verify a header through a GAS source that includes it, also via other headers (repeatable)")
+    callers = parser.add_mutually_exclusive_group()
+    callers.add_argument("--unit", type=Path, action="append", default=[],
+                         help="verify a header through a GAS source that includes it, also via other headers (repeatable)")
+    callers.add_argument("--callers", action="store_true",
+                         help="verify input headers through their tracked assembly callers")
     args = parser.parse_intermixed_args()
     if args.workspace and (args.mode != "scan" or args.unit):
         parser.error("--workspace requires scan without --unit")
-    if (args.local or args.api_check) and args.mode == "scan":
+    if (args.local or args.api_check or args.callers) and args.mode == "scan":
         args.verify = True
     asmr = shutil.which(os.environ.get("ASMR_API", "asmr")) if args.api_check else None
     if args.api_check and asmr is None:
@@ -1261,7 +1268,13 @@ def main():
     skipped = []
     failures = {}
     extra = [p.resolve() for p in args.includes]
-    workspace_units = workspace_header_units(paths, extra) if args.workspace and args.verify else {}
+    caller_units = {}
+    if (args.workspace and args.verify) or args.callers:
+        unit_paths = paths
+        if not args.workspace:
+            projects = {project_root(path.parent) for path in paths if path.suffix == ".inc"}
+            unit_paths = source_files(sorted(projects))
+        caller_units = header_units(paths, unit_paths, extra)
 
     @cache
     def project_includes(root):
@@ -1326,7 +1339,7 @@ def main():
         @cache
         def resolve():
             try:
-                values = [absolute_values(path, root, before, extra, unit) for unit in workspace_units.get(path, units)]
+                values = [absolute_values(path, root, before, extra, unit) for unit in caller_units.get(path, units)]
                 return {name: value for name, value in values[0].items()
                         if all(table.get(name) == value for table in values[1:])}
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -1372,7 +1385,7 @@ def main():
             definitions[key] = measure(key[1])
         if args.verify or args.mode == "apply":
             try:
-                for unit in workspace_units.get(path, units):
+                for unit in caller_units.get(path, units):
                     verify(plan, "as", "objcopy", extra, used, unit)
                 if asmr is not None:
                     verify_api(plan, asmr)
@@ -1396,8 +1409,8 @@ def main():
         row = {"path": str(path), "project": str(root), "saved": measure(before) - measure(after),
                "verified": path in verified,
                "rules": dict(Counter(e.rule for e in edits))}
-        if path in workspace_units:
-            row["units"] = [str(unit) for unit in workspace_units[path]]
+        if path in caller_units:
+            row["units"] = [str(unit) for unit in caller_units[path]]
         if args.diff:
             row["diff"] = "".join(difflib.unified_diff(
                 before.splitlines(keepends=True), after.splitlines(keepends=True),

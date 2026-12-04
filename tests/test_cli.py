@@ -195,12 +195,24 @@ demo:
         self.assertTrue(candidate["verified"])
         self.assertEqual(candidate["units"], [str(unit) for unit in units])
         self.assertFalse(report["verification_errors"])
+        self.file = header
+        selected = self.cli("scan", "--callers", "-I", HEADERS)
+        self.assertEqual(selected["files"], report["files"])
+        self.file = self.root
         units[1].write_text(source.replace("ROOT_ONLY, 7", "ROOT_ONLY, 8"))
         report = self.cli("scan", *flags)
         self.assertFalse(report["files"][0]["verified"])
         self.assertIn(str(units[1]), report["verification_errors"][str(header)])
         self.assertIn("wrong unit", report["verification_errors"][str(header)])
+        self.file = header
+        refused = self.cli("apply", "--callers", "-I", HEADERS, succeeds=False)
+        self.assertIn(str(units[1]), refused)
         self.assertEqual(header.read_text(), original)
+        units[1].write_text(source)
+        applied = self.cli("apply", "--callers", "-I", HEADERS)
+        self.assertTrue(applied["files"][0]["verified"])
+        self.assertIn("gas_nop5", header.read_text())
+        self.assertEqual(units[1].read_text(), source)
 
     def test_verified_net_cost_counts_shared_header_once(self):
         single = self.cli("scan", "--verify", "-I", HEADERS)
