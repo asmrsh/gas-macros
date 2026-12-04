@@ -607,6 +607,36 @@ other: .asciz "with NUL"
         self.assertIn("digits first\ndigits second\ndigits third\n", output)
         self.assertIn(different, output)
 
+    def test_local_macros_only_match_after_their_definition_or_include(self):
+        open_fd = "    movq $6, %rdi\n    movq $1, %rax\n    syscall\n"
+        exit_ok = "    xorl %edi, %edi\n    movl $60, %eax\n    syscall\n"
+        inc = self.root / "include" / "local.inc"
+        inc.parent.mkdir()
+        inc.write_text(
+            '.ifndef LOCAL_INC\n.equ LOCAL_INC, 1\n'
+            '.macro write_fd fd:req\n    movq \\fd, %rdi\n    movq $1, %rax\n    syscall\n.endm\n'
+            '.macro purged\n    cmpq $111, %rdi\n    testq %rdi, %rdi\n.endm\n.purgem purged\n'
+            '.endif\n'
+        )
+        illegal = "    cmpq $111, %rdi\n    testq %rdi, %rdi\n"
+        self.file.write_text(
+            ".text\n" + open_fd + exit_ok + '.include "local.inc"\n' + open_fd
+            + ".macro exit_ok\n" + exit_ok + ".endm\n"
+            + exit_ok + illegal
+        )
+        before = self.file.read_text()
+        report = self.cli("scan", "--local", "--net-positive")
+        self.assertEqual(report["files"][0]["rules"], {"exit_ok": 1, "write_fd": 1})
+        self.assertEqual(report["verified_definition_cost"], 0)
+        self.assertGreater(report["verified_net_saved"], 0)
+        self.assertEqual(self.file.read_text(), before)
+        self.cli("apply", "--local", "--net-positive")
+        self.assertEqual(
+            self.file.read_text(),
+            ".text\n" + open_fd + exit_ok + '.include "local.inc"\n    write_fd $6\n'
+            + ".macro exit_ok\n" + exit_ok + ".endm\n    exit_ok\n" + illegal,
+        )
+
     def test_discover_with_register_families(self):
         before = """.text
     xorl %eax, %eax

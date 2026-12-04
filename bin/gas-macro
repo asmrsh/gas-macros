@@ -243,6 +243,40 @@ def discover_locked_templates(root, headers, extra, excluded):
                 continue
 
 
+def local_templates(imports, excluded):
+    declarations = defaultdict(list)
+    disabled = set(excluded)
+    for origin, source, first_use, in_source in imports:
+        insert, wrapped = import_position(source)
+        depth = 0
+        for i, line in enumerate(source):
+            clean = line.strip()
+            if wrapped and i in {insert - 2, insert - 1}:
+                continue
+            if match := re.match(r"\.purgem\s+([^\s#]+)", clean):
+                disabled.add(match[1])
+            if match := re.match(r"\.macro\s+([^\s]+)", clean):
+                # Conditional or nested definitions cannot be assumed visible.
+                limit = next((end for end in range(i + 1, len(source))
+                              if source[end].strip() == ".endm"), len(source))
+                declarations[match[1]].append((depth, source, i, limit + 1 if in_source else first_use, origin))
+            if OPEN.match(clean):
+                depth += 1
+            elif CLOSE.match(clean):
+                depth = max(0, depth - 1)
+    for name, matches in declarations.items():
+        if name in disabled or len(matches) != 1:
+            continue
+        depth, source, start, first_use, origin = matches[0]
+        if depth:
+            continue
+        try:
+            rule = linear_template(source, start, origin)
+        except ValueError:
+            continue
+        yield first_use, (*rule[:3], None)
+
+
 def import_position(lines):
     significant = [i for i, s in enumerate(lines) if s.strip() and not s.lstrip().startswith("#")]
     if not significant:
@@ -515,7 +549,7 @@ def select_intervals(candidates):
 
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
             sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False,
-            strings=False, tables=False):
+            strings=False, tables=False, local_header=None):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -527,6 +561,14 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
     for header in imported:
         if projection and header.startswith("gas-macros/"):
             available.update(projection(header))
+    local = []
+    if local_header is not None:
+        inputs = [(str(path), [line.rstrip("\r\n") for line in lines], 0, True)]
+        for index, line in enumerate(visible):
+            if line and (match := LITERAL_INCLUDE.fullmatch(line)):
+                if (source := local_header(match[2])) is not None:
+                    inputs.append((match[2], source, index + 1, False))
+        local = sorted(local_templates(inputs, {rule[0] for rule in rules}), key=lambda item: item[0])
     # Linear templates match statements. Edits still claim complete source lines.
     statements = []
     offsets = [0]
@@ -535,10 +577,15 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         offsets.append(len(statements))
     line_at = {offset: i for i, offset in enumerate(offsets)}
     groups = defaultdict(list)
+    active = list(rules)
+    next_local = 0
     for i, clean in enumerate(visible):
+        while next_local < len(local) and local[next_local][0] <= i:
+            active.append(local[next_local][1])
+            next_local += 1
         if not clean:
             continue
-        for name, args, body, header in rules:
+        for name, args, body, header in active:
             start = offsets[i]
             last = start + len(body)
             if last not in line_at:
@@ -895,6 +942,7 @@ def main():
     parser.add_argument("--macro", metavar="PACKAGE::MACRO", action="append", default=[],
                         help="use an additional linear GAS macro from asmr.reuse.lock")
     parser.add_argument("--locked", action="store_true", help="discover linear macros in installed locked exports")
+    parser.add_argument("--local", action="store_true", help="verify use of linear macros already defined or included by the project")
     parser.add_argument("--stack", action="store_true", help="group pushes and pops into register-list macros")
     parser.add_argument("--args", action="store_true", help="group sequential SysV argument register copies")
     parser.add_argument("--clear", action="store_true", help="group consecutive qword stores of zero")
@@ -904,6 +952,8 @@ def main():
     parser.add_argument("--unit", type=Path, action="append", default=[],
                         help="verify a header through a GAS source that directly includes it (repeatable)")
     args = parser.parse_intermixed_args()
+    if args.local and args.mode == "scan":
+        args.verify = True
     if args.mode != "scan" or args.discover <= 0:
         for enabled, flag in ((args.vary_registers, "--vary-registers"), (args.cross_project, "--cross-project")):
             if enabled:
@@ -954,6 +1004,16 @@ def main():
         return path.read_text().splitlines()
 
     @cache
+    def local_header(root, name):
+        path = find_include(root, name, extra)
+        if path is None:
+            return None
+        resolved = path.resolve()
+        if resolved.is_relative_to(root) and not resolved.is_relative_to(root / ".asmr"):
+            return header_lines(resolved)
+        return None
+
+    @cache
     def projection(root, header):
         return projected_exports(root, header, extra)
 
@@ -989,7 +1049,8 @@ def main():
         after, edits, render = rewrite(before, project_rules(root), measure, patterns, path, resolver, args.stack,
                                        args.args, *project_includes(root), vary_registers=args.vary_registers,
                                        projection=lambda header: projection(root, header), clear=args.clear,
-                                       strings=args.strings, tables=args.tables)
+                                       strings=args.strings, tables=args.tables,
+                                       local_header=(lambda name: local_header(root, name)) if args.local else None)
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))
             if args.net_positive:

@@ -135,6 +135,10 @@ net savings count only the definitions needed by verified rewrites.
 Add `--net-positive` to skip groups that would cost more than they save.
 Identical definition sets are counted once across the input files.
 Use `--encoding o200k_base` to make selection token-based.
+Use `--local` to match linear project macros defined in the source or
+in headers it already includes directly. The scanner checks definition
+order, skips ambiguous and purged names, and verifies the resulting ELF.
+It does not add another include for these calls.
 The scanner ranks candidate macro includes by measured savings with their
 import cost and chooses non-overlapping substitutions within each group.
 Add `--vary-registers` to find sequences that use different general-purpose
