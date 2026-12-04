@@ -676,6 +676,18 @@ other: .asciz "with NUL"
         self.cli("apply", "--locked")
         self.assertEqual(self.file.read_text().count('copy_pair "8(%r12,%r13,8)", (%r14), "$(4 + 8)"'), 3)
 
+        projection = self.root / ".asmr/include/memory/copy.inc"
+        projection.parent.mkdir()
+        projection.write_text('.include "asmr-reuse/memory/copy_pair.inc"\n')
+        import_line = '.include "memory/copy.inc"\n'
+        self.file.write_text(import_line + original)
+        report = self.cli("apply", "--locked", "--net-positive")
+        self.assertEqual(report["files"][0]["rules"], {"copy_pair": 3})
+        self.assertEqual(report["definition_cost"], 0)
+        output = self.file.read_text()
+        self.assertTrue(output.startswith(import_line))
+        self.assertEqual(output.count(".include "), 1)
+
         self.file.write_text(original)
         providers["other/copy_pair"] = definition
         install_lock()

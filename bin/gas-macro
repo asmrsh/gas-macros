@@ -650,10 +650,11 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         if line and (match := LITERAL_INCLUDE.fullmatch(line)):
             imported.setdefault(match[2], index)
     available = imported.copy()
-    for header, index in imported.items():
-        if projection and header.startswith("gas-macros/"):
+    if projection:
+        for header, index in imported.items():
             for projected in projection(header):
-                available[projected] = min(available.get(projected, index), index)
+                if projected in sparse:
+                    available[projected] = min(available.get(projected, index), index)
     local = []
     if local_header is not None:
         local = sorted(local_templates(src.splitlines(), path, local_header, {rule[0] for rule in rules}),
