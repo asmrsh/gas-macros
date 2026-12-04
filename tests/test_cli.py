@@ -54,6 +54,18 @@ class MacroCLI(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         return result.stderr
 
+    def test_only_rule_limits_verified_replacements(self):
+        unfiltered = self.cli("scan", "--verify", "-I", HEADERS)
+        self.assertIn("gas_nop8", unfiltered["files"][0]["rules"])
+        selected = self.cli("apply", "--only-rule", "gas_nop5", "--only-rule", "gas_nop8", "-I", HEADERS)
+        self.assertTrue(selected["files"][0]["verified"])
+        self.assertEqual(selected["files"][0]["rules"], {"gas_nop5": 2, "gas_nop8": 1})
+        content = self.file.read_text()
+        self.assertIn('    gas_nop5\n', content)
+        self.assertIn('    gas_nop8\n', content)
+        self.assertIn(".equ DEMO_ONE, 1", content)
+        self.assertNotIn("gas_enum", content)
+
     def test_scan_apply_and_idempotence(self):
         report = self.cli("scan", "--diff")
         self.assertGreater(report["saved"], 0)
