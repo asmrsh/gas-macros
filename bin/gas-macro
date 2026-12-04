@@ -39,6 +39,9 @@ IMMEDIATE = rf"(?:{INTEGER}|{SYMBOL})"
 REGISTER = r"%[a-z][a-z0-9]*"
 INDEX = rf"{REGISTER}(?:\s*,\s*[1248])?"
 ADDRESS = rf"(?:{IMMEDIATE})?\((?:{REGISTER}(?:\s*,\s*{INDEX})?|\s*,\s*{INDEX})\)"
+DISPLACEMENT_DELTA = r"(?:0|[1-9][0-9]{0,8})"
+DISPLACEMENT_TERM = rf"\(\\{PARAMETER}\s*[+-]\s*{DISPLACEMENT_DELTA}\)"
+DISPLACEMENT_PARAMETER = re.compile(rf"\(\\({PARAMETER})\s*([+-])\s*({DISPLACEMENT_DELTA})\)")
 EXPRESSION = r"\([A-Za-z0-9_.$+*/<>&|~^ -]+\)"
 OPERAND = rf"(?:\$(?:{IMMEDIATE}|{EXPRESSION})|{ADDRESS}|{REGISTER}|{SYMBOL})"
 EQU = re.compile(rf"\.equ\s+({SYMBOL})\s*,\s*([A-Za-z0-9_ ().+*/<>&|~^-]+)")
@@ -237,17 +240,24 @@ def whitespace_pattern(text, constants):
     pattern = []
     bound = set()
     fixed = {}
+    displacements = {}
     text = text.strip()
     instruction = text[:1].isalpha()
     operand = BRANCH_TARGET if text.split(None, 1)[0] in DIRECT_BRANCHES else (OPERAND if instruction else SYMBOL)
     immediates = rf"|{TEMPLATE_IMMEDIATE}(?=\s*(?:,|$))" if instruction else ""
-    pieces = rf'("\\[a-zA-Z_]\w*"|"(?:[^"\\]|\\.)*"|\\[a-zA-Z_]\w*|\\\(\)|\s+|,{immediates})'
+    displacement = rf"|(?<![^\s,]){DISPLACEMENT_TERM}(?=\()" if instruction else ""
+    pieces = rf'("\\[a-zA-Z_]\w*"|"(?:[^"\\]|\\.)*"{displacement}|\\[a-zA-Z_]\w*|\\\(\)|\s+|,{immediates})'
     parts = re.split(pieces, text)
     label = re.fullmatch(rf"\\{PARAMETER}:", text) is not None
     for index, part in enumerate(parts):
         if part == r"\()":
             continue
-        if match := PARAM_USE.fullmatch(part):
+        if instruction and (match := DISPLACEMENT_PARAMETER.fullmatch(part)):
+            parameter, sign, magnitude = match.groups()
+            group = f"__disp{len(displacements)}"
+            displacements[group] = (parameter, int(sign + magnitude, 10))
+            pattern.append(rf"(?P<{group}>{INTEGER})?")
+        elif match := PARAM_USE.fullmatch(part):
             quoted = match[2] is not None
             name = match[2] if quoted else match[1]
             argument = r'"(?:[^"\\]|\\.)*"' if quoted else operand
@@ -271,7 +281,7 @@ def whitespace_pattern(text, constants):
             pattern.append(r"\s+")
         else:
             pattern.append(re.escape(part))
-    return re.compile("".join(pattern)), fixed
+    return re.compile("".join(pattern)), fixed, displacements
 
 
 def integer(text):
@@ -339,10 +349,12 @@ def macro_template(lines, start, header):
         args.append(match.groups())
     constants = sparse_constants(header, "\n".join(lines) + "\n")
     body = [whitespace_pattern(part, constants) for s in statements for part in split_statements(s.strip())]
-    captured = {name for pattern, fixed in body for name in pattern.groupindex if name not in fixed}
+    captured = {name for pattern, fixed, displacements in body for name in pattern.groupindex
+                if name not in fixed and name not in displacements}
+    captured.update(parameter for _, _, displacements in body for parameter, _ in displacements.values())
     names = [name for name, _ in args] + ([repeat] if repeat else [])
     if len(names) != len(captured) or set(names) != captured:
-        raise ValueError(f"{header}: template arguments must be simple operands or quoted strings")
+        raise ValueError(f"{header}: template arguments must be operands, numeric displacements, or quoted strings")
     return Template(declaration[1], args, body, header, repeat)
 
 
@@ -1051,7 +1063,7 @@ def select_intervals(candidates):
 def match_body(body, statements, start, resolve):
     captures = {}
     aliases = []
-    for (pattern, fixed), line in zip(body, statements[start:start + len(body)]):
+    for (pattern, fixed, displacements), line in zip(body, statements[start:start + len(body)]):
         match = pattern.fullmatch(line or "")
         if match is None:
             return None
@@ -1064,6 +1076,19 @@ def match_body(body, statements, start, resolve):
                     aliases.append((operand, expected))
                 elif actual != expected:
                     return None
+        for group, (parameter, delta) in displacements.items():
+            raw = operands.pop(group)
+            actual = integer(raw) if raw is not None else 0
+            if actual is None:
+                return None
+            if actual >= 1 << 63:
+                actual -= 1 << 64
+            base = actual - delta
+            if not -(1 << 31) <= base < 1 << 31:
+                return None
+            value = str(base)
+            if operands.setdefault(parameter, value) != value:
+                return None
         if any(key in captures and captures[key] != value for key, value in operands.items()):
             return None
         captures.update(operands)

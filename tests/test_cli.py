@@ -848,6 +848,26 @@ other: .asciz "with NUL"
         self.assertIn('.include "gas-macros/loop.inc"\n', source)
         self.assertEqual(source.count('gas_inc_jae %rcx, "8(%rdi,%rsi,2)", 1f'), 8)
 
+    def test_displacement_template_recovers_a_shared_base(self):
+        self.file.write_text(
+            ".macro write_pair offset\n"
+            "    movb %al, (\\offset+0)(%rdi,%rcx,2)\n"
+            "    movb %dl, (\\offset+1)(%rdi,%rcx,2)\n"
+            ".endm\n.text\n"
+            "    movb %al, (%rdi,%rcx,2)\n    movb %dl, 1(%rdi,%rcx,2)\n"
+            "    movb %al, -3(%rdi,%rcx,2)\n    movb %dl, -2(%rdi,%rcx,2)\n"
+            "    movb %al, 8(%rdi,%rcx,2)\n    movb %dl, 10(%rdi,%rcx,2)\n"
+            "    movb %al, 16(%rdi,%rcx,2)\n    movb %dl, 17(%rdi,%rsi,2)\n"
+            "    ret\n"
+        )
+        result, = self.cli("apply", "--local", "--only-rule", "write_pair")["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["rules"], {"write_pair": 2})
+        self.assertIn("    write_pair 0\n    write_pair -3\n"
+                      "    movb %al, 8(%rdi,%rcx,2)\n    movb %dl, 10(%rdi,%rcx,2)\n"
+                      "    movb %al, 16(%rdi,%rcx,2)\n    movb %dl, 17(%rdi,%rsi,2)\n",
+                      self.file.read_text())
+
     def test_increment_pair_preserves_order_and_jump_direction(self):
         body = ("1:\n    incq %rcx\n    incq %rdx\n    jmp 1b\n"
                 "    incq %rsi\n    incq %rsi\n    jmp .Ldone\n"

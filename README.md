@@ -322,6 +322,10 @@ To teach the CLI a new template, put `# gas-macro: match` directly above its GAS
 `.macro` in `include/gas-macros/`. The body can be linear or consist of a
 single `.irp` over the final `:vararg` parameter. A repeated template groups
 consecutive iterations with identical fixed arguments. A quoted parameter
-matches one quoted GAS string. Constant batches use the `gas_equ` and
+matches one quoted GAS string. Write displacements as
+`(\offset+0)(%rdi)` and `(\offset+8)(%rdi)` to pass a single numeric offset
+for a set of memory operands. Every matched displacement must imply the same
+offset, and each address must preserve the stated registers and scale.
+Constant batches use the `gas_equ` and
 `gas_enum` rules. In consumer source, the scanner skips macro definitions,
 repeat bodies and conditional branches, except for a header's outer guard.
