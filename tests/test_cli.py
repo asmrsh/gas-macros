@@ -977,6 +977,24 @@ gas_equ ABI_, "SYS_MAP, 9", "RW, 1 | 2", "FLAGS, (1 << 5) | 2"
         self.cli("apply", succeeds=False)
         self.assertEqual(self.file.read_text(), SOURCE)
 
+    def test_inline_comments_survive_macro_rewrites(self):
+        pushes = "    pushq %r12\n    pushq %r13\n    pushq %r14\n"
+        documented = pushes.replace("%r13", "%r13  # Preserve the caller's state")
+        documented_twice = documented.replace("%r12", "%r12  # Preserve the saved cursor")
+        protected = tuple(pushes.replace("%r13", f"%r13  # {marker}")
+                          for marker in ("asff: allow", "@mark caller", "asmr-api: preserve"))
+        self.file.write_text(".include \"gas-macros/stack.inc\"\n.text\n" + "    nop\n".join(
+            [documented, documented_twice, *protected]
+        ))
+        self.assertEqual(self.cli("scan", "--stack", "-I", HEADERS)["files"], [])
+        result = self.cli("apply", "--stack", "--comments", "-I", HEADERS)
+        self.assertEqual(result["files"][0]["rules"], {"gas_push": 1})
+        self.assertTrue(result["files"][0]["verified"])
+        source = self.file.read_text()
+        self.assertIn("    gas_push r12, r13, r14  # Preserve the caller's state\n", source)
+        for block in (documented_twice, *protected):
+            self.assertIn(block, source)
+
     def test_installed_only_keeps_rewrites_with_available_headers(self):
         installed = self.root / "include/gas-macros"
         installed.mkdir(parents=True)

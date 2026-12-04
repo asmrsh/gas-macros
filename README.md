@@ -132,6 +132,9 @@ Use `scan` for read-only suggestions. `--discover` reports repeated instruction 
 Use `--installed-only` when scanning or applying across projects with different
 dependencies. It considers imports available on each project's include paths or
 listed in its sparse lock. A locked header still needs to pass verification.
+Add `--comments` to carry a single ordinary inline instruction comment onto
+the replacement macro. Tool annotations such as `# asff: allow` stay attached
+to their original instructions, and matches with several comments are skipped.
 Linear templates can match `label: .ascii "..."` on one line or on separate
 lines. The scanner omits trailing parameters when their captured operands
 equal the declared defaults, and keeps spaces inside string literals significant.
