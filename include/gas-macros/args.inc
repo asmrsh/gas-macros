@@ -20,4 +20,23 @@
     .endif
 .endm
 
+# Move sources into SysV integer argument registers in the listed order.
+# asmr-api: in: two to six source register names | clobber: rdi, rsi, optional rdx, rcx, r8, r9 | ret: ordered copies in argument registers
+.macro gas_pass_args first:req, second:req, third=, fourth=, fifth=, sixth=
+    movq %\first, %rdi
+    movq %\second, %rsi
+    .ifnb \third
+        movq %\third, %rdx
+    .endif
+    .ifnb \fourth
+        movq %\fourth, %rcx
+    .endif
+    .ifnb \fifth
+        movq %\fifth, %r8
+    .endif
+    .ifnb \sixth
+        movq %\sixth, %r9
+    .endif
+.endm
+
 .endif

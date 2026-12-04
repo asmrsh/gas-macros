@@ -106,7 +106,8 @@ WS_BRANCHES = {
     (32, 9, 10, 13): "gas_je_json_space",
 }
 STACK = re.compile(r"(pushq|popq)\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))")
-ARG_MOVE = re.compile(r"movq\s+%(rdi|rsi|rdx|rcx|r8|r9)\s*,\s*%(r(?:ax|bx|cx|dx|si|di|sp|bp|[89]|1[0-5]))")
+ARG_REG64 = r"r(?:ax|bx|cx|dx|si|di|sp|bp|[89]|1[0-5])"
+ARG_MOVE = re.compile(rf"movq\s+%({ARG_REG64})\s*,\s*%({ARG_REG64})")
 CLEAR_QWORD = re.compile(rf"movq\s+\$0\s*,\s*((?:{IMMEDIATE})?\({REGISTER}\))")
 ASCIZ_LABEL = re.compile(rf'({SYMBOL}):\s*\.asciz\s+"([%.]?)([A-Za-z_][A-Za-z0-9_]*)"')
 QUAD_LIST = re.compile(r"\.quad\s+(.+)")
@@ -675,15 +676,21 @@ def clear_qwords(lines, start):
         yield len(addresses), "gas_clear_qwords " + ", ".join(addresses), "gas_clear_qwords"
 
 
-def saved_arguments(lines, start):
-    destinations = []
-    for source, line in zip(ARG_REGISTERS, lines[start:start + len(ARG_REGISTERS)]):
+def argument_moves(lines, start):
+    moves = []
+    for line in lines[start:start + len(ARG_REGISTERS)]:
         move = ARG_MOVE.fullmatch(line or "")
-        if move is None or move[1] != source:
+        if not move:
             break
-        destinations.append(move[2])
-    if len(destinations) >= 2:
-        yield len(destinations), "gas_save_args " + ", ".join(destinations), "gas_save_args"
+        moves.append(move.groups())
+    for name, fixed, operand in (("gas_save_args", 0, 1), ("gas_pass_args", 1, 0)):
+        registers = []
+        for argument, move in zip(ARG_REGISTERS, moves):
+            if move[fixed] != argument:
+                break
+            registers.append(move[operand])
+        if len(registers) >= 2:
+            yield len(registers), name + " " + ", ".join(registers), name
 
 
 def string_tables(lines, start):
@@ -1126,7 +1133,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         for i, line in enumerate(arguments_view):
             if line and line.startswith("movq"):
                 groups["gas-macros/args.inc"].extend((i, length, text, name)
-                                                   for length, text, name in saved_arguments(arguments_view, i))
+                                                   for length, text, name in argument_moves(arguments_view, i))
 
     if found is not None:
         matched_ends = {}
@@ -1212,13 +1219,18 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             if include is not None and include.startswith(SPARSE_PREFIX):
                 if include in sparse:
                     sparse_export = include.removeprefix(SPARSE_PREFIX).removesuffix(".inc").replace("/", "::")
+            if (rule == "gas_pass_args" and required_export is None and include is not None and include not in sparse
+                    and installed_header is not None and not installed_header(include, rule)):
+                if not suggest_imports:
+                    continue
+                required_export = "gas-macros::gas_pass_args"
             if required_export is None and include in available:
                 if available[include] >= start:
                     continue
                 # This definition is already visible and costs no new context.
                 include = None
             elif required_export is None and installed_header is not None and include is not None and include not in sparse:
-                if not installed_header(include):
+                if not installed_header(include, None):
                     if not suggest_imports or not gas_header:
                         continue
                     required_export = f"gas-macros::{rule}"
@@ -1229,7 +1241,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             indent = first[:len(first) - len(first.lstrip())]
             ending = newline if lines[end - 1].endswith("\n") else ""
             comments = []
-            if rule == "gas_save_args" and argument_notes:
+            if rule in ("gas_save_args", "gas_pass_args") and argument_notes:
                 for i in range(start, end):
                     if i in argument_notes:
                         _, register, note = argument_notes[i]
@@ -1978,8 +1990,9 @@ def main():
         return tuple((header, members) for _, header, members in sorted(groups, key=lambda item: (-item[0], item[1])))
 
     @cache
-    def installed_header(root, header):
-        return find_include(root, header, extra) is not None
+    def installed_header(root, header, macro):
+        path = find_include(root, header, extra)
+        return path is not None and (macro is None or bool(matching_declarations(header_lines(path), macro)))
 
     @cache
     def definition_group(root, header):
@@ -2018,7 +2031,7 @@ def main():
                                        projection=lambda header: projection(root, header), clear=args.clear,
                                        strings=args.strings, tables=args.tables, cases=args.cases,
                                        local_header=(lambda name: local_header(root, name)) if args.local else None,
-                                       installed_header=(lambda name: installed_header(root, name))
+                                       installed_header=(lambda name, macro: installed_header(root, name, macro))
                                        if args.installed_only or args.suggest_imports else None, preserve_comments=args.comments,
                                        vary_targets=args.vary_targets, min_instructions=args.min_instructions or 3,
                                        unmatched=args.unmatched, only_rules=args.only_rule, suggest_imports=args.suggest_imports,

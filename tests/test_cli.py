@@ -1171,6 +1171,25 @@ other: .asciz "with NUL"
         self.assertEqual(output.count("    # %r12 = path\n    # %r13 = flags\n"
                                       "    gas_save_args r12, r13, r14\n"), 6)
 
+    def test_argument_passing_rewrites_in_abi_order(self):
+        first = ("    movq %rsi, %rdi  # input\n    movq %rdi, %rsi  # copy first argument\n"
+                 "    movq %r12, %rdx\n")
+        reversed_order = "    movq %rax, %rsi\n    movq %rcx, %rdi\n"
+        self.file.write_text(".text\n" + reversed_order + ("1:\n" + first) * 6 + "    ret\n")
+        old = self.root / "old-headers/gas-macros"
+        old.mkdir(parents=True)
+        original = (HEADERS / "gas-macros/args.inc").read_text()
+        (old / "args.inc").write_text(original.split("# Move sources", 1)[0] + ".endif\n")
+        self.assertEqual(self.cli("scan", "-I", old.parent, "--installed-only", "--args",
+                                  "--only-rule", "gas_pass_args")["files"], [])
+        report = self.cli("apply", "-I", HEADERS, "--args", "--only-rule", "gas_pass_args")
+        self.assertEqual(report["files"][0]["rules"], {"gas_pass_args": 6})
+        self.assertTrue(report["files"][0]["verified"])
+        source = self.file.read_text()
+        self.assertIn(reversed_order, source)
+        self.assertEqual(source.count("    # %rdi = input\n    # %rsi = copy first argument\n"
+                                      "    gas_pass_args rsi, rdi, r12\n"), 6)
+
     def test_explicit_locked_macro_from_another_package(self):
         name = "linux_syscall3"
         spec = "linux::" + name

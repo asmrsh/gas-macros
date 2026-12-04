@@ -46,6 +46,10 @@ through six incoming SysV AMD64 integer arguments in their original register
 order. Pass bare destination register names, as with `gas_push`. Use `--args`
 in the scanner to find and verify equivalent `movq` sequences. Inline notes
 move above the macro call with the original destination register next to each note.
+The development version also provides `gas_pass_args r12, r13, r14` for
+copying registers into the first three SysV argument slots. The copies execute
+in order, including when a source overlaps an earlier destination. Use
+`--args --only-rule gas_pass_args` to find those sequences.
 
 In 0.1.10, `gas-macros/clear.inc` provides `gas_clear_qwords count(%rip), 8(%rsp), (%rdi)`.
 It stores a zero qword at each address in order and preserves registers and
