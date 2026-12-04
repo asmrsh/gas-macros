@@ -154,7 +154,7 @@ def import_position(lines):
     guard = re.fullmatch(rf"\.ifndef\s+({SYMBOL})", lines[first].strip())
     wrapped = bool(
         guard and first + 1 < len(lines)
-        and re.fullmatch(rf"\.equ\s+{re.escape(guard[1])}\s*,\s*1", lines[first + 1].strip())
+        and re.fullmatch(rf"\.(?:equ|set)\s+{re.escape(guard[1])}\s*,\s*1", lines[first + 1].strip())
         and lines[significant[-1]].strip() == ".endif"
     )
     if wrapped:

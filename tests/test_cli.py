@@ -90,6 +90,12 @@ demo:
         self.assertIn("gas_pop r14, r13, r12, rbx", self.file.read_text())
         self.assertEqual(self.cli("scan", "--stack")["files"], [])
 
+    def test_set_include_guard(self):
+        self.file.write_text(SOURCE.replace(".equ DEMO_INC, 1", ".set DEMO_INC, 1"))
+        result = self.cli("apply", "-I", HEADERS)
+        self.assertGreater(result["verified_saved"], 0)
+        self.assertIn('.set DEMO_INC, 1\n.include "gas-macros/elf.inc"', self.file.read_text())
+
     def test_whitespace_rewrites_preserve_order_and_local_labels(self):
         self.file.write_text(r"""
 .include "gas-macros/branch.inc"
