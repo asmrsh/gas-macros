@@ -214,6 +214,45 @@ demo:
         self.assertIn("gas_nop5", header.read_text())
         self.assertEqual(units[1].read_text(), source)
 
+    def test_shared_caller_must_preserve_elf_with_all_edits(self):
+        header = self.file
+        header_source = "    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n" * 4
+        header.write_text(header_source)
+        unit = self.root / "main.s"
+        unit_source = """.include "demo.inc"
+.section .text.first_function,"axG",@progbits,first_function,comdat
+first_function:
+    ret
+.section .text.second_function,"axG",@progbits,second_function,comdat
+second_function:
+    ret
+.ifdef GAS_MACROS_NOP_INC
+.ifdef GAS_MACROS_ELF_INC
+    .byte 42
+.endif
+.endif
+"""
+        unit.write_text(unit_source)
+        flags = ("--callers", "-I", HEADERS)
+        for path in (header, unit):
+            self.file = path
+            (candidate,) = self.cli("scan", *flags)["files"]
+            self.assertTrue(candidate["verified"])
+        self.file = self.root
+        report = self.cli("scan", *flags)
+        self.assertEqual(len(report["files"]), 2)
+        self.assertEqual(report["verified_saved"], 0)
+        self.assertEqual(report["verified_definition_cost"], 0)
+        for path in (header, unit):
+            self.assertIn("ELF comparison failed", report["verification_errors"][str(path)])
+        self.assertIn("ELF comparison failed", self.cli("apply", *flags, succeeds=False))
+        self.assertEqual(header.read_text(), header_source)
+        self.assertEqual(unit.read_text(), unit_source)
+        unit.write_text(unit_source.replace(".byte 42", "# no emitted byte"))
+        applied = self.cli("apply", *flags)
+        self.assertEqual(len(applied["files"]), 2)
+        self.assertTrue(all(candidate["verified"] for candidate in applied["files"]))
+
     def test_verified_net_cost_counts_shared_header_once(self):
         single = self.cli("scan", "--verify", "-I", HEADERS)
         another = self.root / "another.inc"

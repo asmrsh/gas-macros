@@ -996,20 +996,19 @@ def definitions_for(headers, root, sparse, extra):
     return definitions
 
 
-def unit_source(path, root, unit, candidate, source, extra):
-    path, unit = path.resolve(), unit.resolve()
-
+def unit_source(sources, root, unit, directory, extra):
     @cache
     def resolve(name):
         return resolve_local_include(root, name, extra)
 
     def read(member):
-        text = source if member == path else member.read_text(errors="surrogateescape")
+        text = sources[member] if member in sources else member.read_text(errors="surrogateescape")
         return text, literal_includes(text, resolve)
 
     tree = include_tree(unit, read)
-    if path not in tree:
-        raise ValueError(f"{unit}: no literal GAS include path to {path}")
+    for path in sources:
+        if path not in tree:
+            raise ValueError(f"{unit}: no literal GAS include path to {path}")
 
     parents = defaultdict(set)
     for member, (_, includes) in tree.items():
@@ -1017,12 +1016,12 @@ def unit_source(path, root, unit, candidate, source, extra):
             parents[child].add(member)
     # Give every ancestor a path before rewriting include directives so
     # cycles through guarded headers retain the original include structure.
-    overlay = {path: candidate}
-    pending = [path]
+    overlay = {path: directory / f"include-{i}.inc" for i, path in enumerate(sources)}
+    pending = list(sources)
     while pending:
         for parent in sorted(parents[pending.pop()]):
             if parent not in overlay:
-                overlay[parent] = candidate.with_name(f"include-{len(overlay)}.inc")
+                overlay[parent] = directory / f"include-{len(overlay)}.inc"
                 pending.append(parent)
 
     def rewrite(member):
@@ -1037,32 +1036,38 @@ def unit_source(path, root, unit, candidate, source, extra):
         return LITERAL_INCLUDE.sub(redirect, text)
 
     for member, replacement in overlay.items():
-        if member != unit:
-            replacement.write_text(rewrite(member), errors="surrogateescape")
-    return rewrite(unit)
+        replacement.write_text(rewrite(member), errors="surrogateescape")
+    return rewrite(unit), {path: overlay[path] for path in sources if path != unit}
 
 
-def assemble(path, root, source, assembler, obj, extra, unit=None):
+def assemble(sources, root, unit, assembler, obj, extra):
+    unit = unit.resolve()
+    sources = {path.resolve(): source for path, source in sources.items()}
     options = ["--64", "--fatal-warnings"]
     options += [arg for p in include_dirs(root, extra) for arg in ("-I", p)]
-    if unit is not None:
-        candidate = obj.parent / f"{obj.parent.name}.inc"
-        source = unit_source(path, root, unit, candidate, source, extra)
+    includes = {}
+    if sources.keys() == {unit}:
+        source = sources[unit]
+    else:
+        source, includes = unit_source(sources, root, unit, obj.parent, extra)
         dependencies = obj.with_suffix(".d")
         options += ["--MD", dependencies]
     assembled = subprocess.run([assembler, *options, "-o", obj, "-"], input=source.encode(errors="surrogateescape"), cwd=root,
                                capture_output=True, check=False, timeout=20)
     if assembled.returncode:
         detail = assembled.stderr.decode(errors="replace").strip()
-        raise ValueError(f"{unit or path}: assembler failed\n{detail}")
-    if unit is not None and b"/" + os.fsencode(candidate.name) not in dependencies.read_bytes():
-        raise ValueError(f"{unit}: GAS did not read {path}")
+        raise ValueError(f"{unit}: assembler failed\n{detail}")
+    if includes:
+        consumed = dependencies.read_bytes()
+        for path, candidate in includes.items():
+            if b"/" + os.fsencode(candidate.name) not in consumed:
+                raise ValueError(f"{unit}: GAS did not read {path}")
 
 
 def absolute_values(path, root, source, extra, unit=None):
     with tempfile.TemporaryDirectory(prefix="gas-macro-symbols-") as temp:
         obj = Path(temp, "unit.o")
-        assemble(path, root, source, "as", obj, extra, unit)
+        assemble({path: source}, root, unit or path, "as", obj, extra)
         result = subprocess.check_output(["nm", "-P", "--defined-only", obj], text=True, timeout=20)
     values = {}
     for line in result.splitlines():
@@ -1072,8 +1077,7 @@ def absolute_values(path, root, source, extra, unit=None):
     return values
 
 
-def verify(plan, assembler, objcopy, extra, definitions, unit=None):
-    path, root, before, after, _ = plan
+def verify(plans, root, unit, extra, definitions):
     guards = []
     constants = defaultdict(set)
     for name, source in definitions.items():
@@ -1088,8 +1092,8 @@ def verify(plan, assembler, objcopy, extra, definitions, unit=None):
             constants[symbol].add(value)
     with tempfile.TemporaryDirectory(prefix="gas-macro-") as temp:
         objects = [Path(temp, name) for name in ("before.o", "after.o")]
-        for source, obj in zip((before, after), objects):
-            assemble(path, root, source, assembler, obj, extra, unit)
+        for sources, obj in zip(plans, objects):
+            assemble(sources, root, unit, "as", obj, extra)
         remove = [list(guards), list(guards)]
         if constants:
             # Ignore imported defaults only when absent from the original ELF
@@ -1111,10 +1115,11 @@ def verify(plan, assembler, objcopy, extra, definitions, unit=None):
                 if len(fields) >= 2 and fields[0] == "a" and int(fields[1], 16) in expected:
                     remove[1].append(name)
         for obj, symbols in zip(objects, remove):
-            subprocess.run([objcopy, *(f"--strip-symbol={symbol}" for symbol in symbols), obj],
+            subprocess.run(["objcopy", *(f"--strip-symbol={symbol}" for symbol in symbols), obj],
                            cwd=root, check=True, timeout=20)
         if objects[0].read_bytes() != objects[1].read_bytes():
-            raise ValueError(f"{unit or path}: ELF comparison failed for {path}")
+            paths = ", ".join(str(path) for path in plans[0])
+            raise ValueError(f"{unit}: ELF comparison failed for {paths}")
 
 
 def verify_api(plan, asmr):
@@ -1366,10 +1371,11 @@ def main():
         plans = positive_net_plans(plans, renderers, definition_group, measure)
     verified = set()
     definitions = {}
-    verified_definitions = set()
+    per_file_definitions = {}
+    verified_by_unit = defaultdict(list)
     complete_definitions = True
     for plan in plans:
-        path, root, _, _, edits = plan
+        path, root, before, after, edits = plan
         try:
             used = definitions_for({e.header for e in edits if e.header is not None},
                                    root, project_includes(root)[0], extra)
@@ -1384,9 +1390,10 @@ def main():
         for key in used_definitions - definitions.keys():
             definitions[key] = measure(key[1])
         if args.verify or args.mode == "apply":
+            affected_units = [unit or path for unit in caller_units.get(path, units)]
             try:
-                for unit in caller_units.get(path, units):
-                    verify(plan, "as", "objcopy", extra, used, unit)
+                for unit in affected_units:
+                    verify(({path: before}, {path: after}), root, unit, extra, used)
                 if asmr is not None:
                     verify_api(plan, asmr)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -1395,7 +1402,24 @@ def main():
                 failures[str(path)] = str(error)
             else:
                 verified.add(path)
-                verified_definitions.update(used_definitions)
+                per_file_definitions[path] = used_definitions
+                for unit in affected_units:
+                    verified_by_unit[unit].append(plan)
+    for unit, group in verified_by_unit.items():
+        if len(group) < 2:
+            continue
+        before = {path: source for path, _, source, _, _ in group}
+        after = {path: source for path, _, _, source, _ in group}
+        used = dict(item for path in before for item in per_file_definitions[path])
+        try:
+            verify((before, after), group[0][1], unit, extra, used)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            if args.mode == "apply":
+                raise
+            for path in before:
+                verified.discard(path)
+                failures[str(path)] = str(error)
+    verified_definitions = {item for path in verified for item in per_file_definitions[path]}
     if args.mode == "apply":
         if args.net_positive and plans and sum(measure(before) - measure(after) for _, _, before, after, _ in plans) <= sum(definitions.values()):
             raise ValueError("macro definition costs changed during selection")

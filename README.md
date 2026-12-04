@@ -143,6 +143,8 @@ JSON reports list those units. Headers with no callers in the scan are checked
 on their own.
 For selected headers, pass `--callers` to discover and verify their tracked
 assembly callers in the project. This also works with `apply`.
+When edits share a caller, the verifier also assembles that caller with all
+its proposed edits together. A joint mismatch prevents `apply` from writing.
 Use `--installed-only` when scanning or applying across projects with different
 dependencies. It considers imports available on each project's include paths or
 listed in its sparse lock. A locked header still needs to pass verification.
