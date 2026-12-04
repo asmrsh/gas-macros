@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -53,6 +54,35 @@ class MacroCLI(unittest.TestCase):
             return json.loads(result.stdout)
         self.assertNotEqual(result.returncode, 0)
         return result.stderr
+
+    def test_group_globals_preserves_comdat_and_named_relocations(self):
+        header = r'''.macro .gas_comdat symbol
+    .section .text.\symbol,"axG",@progbits,\symbol,comdat
+.endm
+'''
+        entries = "".join(
+            f".gas_comdat {name}\n.globl {name}\n{name}:\n    jmp {target}\n\n"
+            for name, target in (("demo_first", "target_a"), ("demo_second", "target_b"),
+                                 ("demo_third", "target_c"))
+        )
+        original = header + entries
+        self.file.write_text(original)
+        result, = self.cli("apply", "--globals", "--net-positive")["files"]
+        self.assertEqual(result["rules"], {"globl_list": 1})
+        self.assertTrue(result["verified"])
+        rewritten = self.file.read_text()
+        self.assertIn(".globl demo_first, demo_second, demo_third\n", rewritten)
+        self.assertEqual(self.cli("scan", "--globals")["files"], [])
+
+        layout = runpy.run_path(str(CLI))["elf_layout"]
+        objects = []
+        for i, source in enumerate((original, rewritten, rewritten.replace("jmp target_a", "jmp target_b"))):
+            path = self.root / f"part-{i}.o"
+            subprocess.run(["as", "-o", path, "-"], input=source, text=True, check=True)
+            objects.append(path.read_bytes())
+        self.assertNotEqual(objects[0], objects[1])
+        self.assertEqual(layout(objects[0]), layout(objects[1]))
+        self.assertNotEqual(layout(objects[1]), layout(objects[2]))
 
     def test_only_rule_limits_verified_replacements(self):
         unfiltered = self.cli("scan", "--verify", "-I", HEADERS)

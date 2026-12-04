@@ -13,9 +13,11 @@ from pathlib import Path
 import re
 import shutil
 import stat
+from struct import Struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 from dataclasses import dataclass, replace
 
 LIBRARY = Path(__file__).resolve().parents[1] / "include" / "gas-macros"
@@ -73,6 +75,11 @@ ARG_MOVE = re.compile(r"movq\s+%(rdi|rsi|rdx|rcx|r8|r9)\s*,\s*%(r(?:ax|bx|cx|dx|
 CLEAR_QWORD = re.compile(rf"movq\s+\$0\s*,\s*((?:{IMMEDIATE})?\({REGISTER}\))")
 ASCIZ_LABEL = re.compile(rf'({SYMBOL}):\s*\.asciz\s+"([%.]?)([A-Za-z_][A-Za-z0-9_]*)"')
 QUAD_LIST = re.compile(r"\.quad\s+(.+)")
+GLOBAL = re.compile(rf"\.glob(?:a)?l\s+({SYMBOL})")
+ELF64_HEADER = Struct("<16sHHIQQQIHHHHHH")
+ELF64_SECTION = Struct("<IIQQQQIIQQ")
+ELF64_SYMBOL = Struct("<IBBHQQ")
+ELF64_RELOCATIONS = {4: Struct("<QQq"), 9: Struct("<QQ")}
 ARG_REGISTERS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 RIP = re.compile(rf"{SYMBOL}(?=\(%rip\))")
 GPR_VARIANTS = (
@@ -682,6 +689,27 @@ def quad_tables(lines, start):
                 break
 
 
+def group_globals(lines, visible, newline):
+    declarations = {}
+    for i in range(1, len(lines) - 1):
+        match = GLOBAL.fullmatch(visible[i] or "")
+        if match and (name := match[1]):
+            if visible[i - 1] == f".gas_comdat {name}" and lines[i + 1].startswith(f"{name}:"):
+                declarations[i] = name
+    if len(declarations) < 2 or len(set(declarations.values())) != len(declarations):
+        return None
+    first, last = min(declarations) - 1, max(declarations) + 1
+    while first and lines[first - 1].lstrip().startswith("#"):
+        first -= 1
+    parts = textwrap.wrap(", ".join(declarations.values()), width=88,
+                          break_long_words=False, break_on_hyphens=False)
+    if len(parts) == len(declarations):
+        return None
+    exports = "".join(f".globl {part.removesuffix(',')}{newline}" for part in parts)
+    body = "".join(lines[i] for i in range(first, last) if i not in declarations)
+    return Edit(first, last, exports + newline + body, None, "globl_list")
+
+
 def select_intervals(candidates):
     """Choose the highest total savings among non-overlapping source ranges."""
     ordered = sorted(candidates, key=lambda item: (item[1].end, item[1].start, item[1].rule))
@@ -736,7 +764,8 @@ def match_body(body, statements, start, resolve):
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
             sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False,
             strings=False, tables=False, cases=False, local_header=None, installed_header=None, preserve_comments=False,
-            vary_targets=False, min_instructions=3, unmatched=False, only_rules=(), suggest_imports=False):
+            vary_targets=False, min_instructions=3, unmatched=False, only_rules=(), suggest_imports=False,
+            globals_list=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -856,6 +885,11 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
 
     newline = "\r\n" if "\r\n" in src and "\n" not in src.replace("\r\n", "") else "\n"
     candidates = defaultdict(list)
+    if globals_list and (not only_rules or "globl_list" in only_rules):
+        if edit := group_globals(lines, visible, newline):
+            saving = measure("".join(lines[edit.start:edit.end])) - measure(edit.text)
+            if saving > 0:
+                candidates[None].append((saving, edit))
     for header, matches in groups.items():
         gas_header = header is not None and header.startswith("gas-macros/")
         projected = projection and gas_header and projection(header)
@@ -1173,7 +1207,72 @@ def absolute_values(path, root, source, extra, unit=None):
     return values
 
 
-def verify(plans, root, unit, extra, definitions):
+def elf_layout(data):
+    """Compare relocatable ELF objects without using symbol table order or file offsets."""
+    if len(data) < ELF64_HEADER.size:
+        raise ValueError("truncated ELF header")
+    header = ELF64_HEADER.unpack_from(data)
+    offset, stride, count = header[6], header[11], header[12]
+    if (header[0][:7] != b"\x7fELF\x02\x01\x01" or header[1:3] != (1, 62) or header[5] or header[10]
+            or not count or header[13] >= count or stride != ELF64_SECTION.size
+            or offset < ELF64_HEADER.size or offset + stride * count > len(data)):
+        raise ValueError("expected an x86-64 relocatable ELF object")
+    sections = list(ELF64_SECTION.iter_unpack(data[offset:offset + stride * count]))
+
+    def contents(section):
+        start, length = section[4:6]
+        if start + length > len(data):
+            raise ValueError("truncated ELF section")
+        return data[start:start + length]
+
+    symtabs = [i for i, section in enumerate(sections) if section[1] == 2]
+    if len(symtabs) != 1:
+        raise ValueError("expected one ELF symbol table")
+    symtab, = symtabs
+    table = sections[symtab]
+    strings_index = table[6]
+    if (table[9] != ELF64_SYMBOL.size or table[5] % ELF64_SYMBOL.size
+            or strings_index >= count or strings_index == header[13] or sections[strings_index][1] != 3):
+        raise ValueError("unsupported ELF symbol table")
+    strings = contents(sections[strings_index])
+    symbols = []
+    for name, *fields in ELF64_SYMBOL.iter_unpack(contents(table)):
+        end = strings.find(b"\x00", name)
+        if end == -1:
+            raise ValueError("invalid ELF symbol name")
+        symbols.append((strings[name:end], *fields))
+
+    result = []
+    for i, section in enumerate(sections):
+        name, kind, flags, address, _, size, link, info, align, stride = section
+        if i == strings_index:
+            # Symbol names are already included in the normalized records.
+            size, payload = 0, None
+        elif i == symtab:
+            payload = sorted(symbols)
+        elif kind in ELF64_RELOCATIONS:
+            relocation = ELF64_RELOCATIONS[kind]
+            if link != symtab or size % relocation.size or stride != relocation.size:
+                raise ValueError("unsupported ELF relocation table")
+            payload = []
+            for at, target, *addend in relocation.iter_unpack(contents(section)):
+                if target >> 32 >= len(symbols):
+                    raise ValueError("invalid ELF relocation symbol")
+                payload.append((at, symbols[target >> 32], target & 0xffffffff, *addend))
+        elif kind == 17:  # SHT_GROUP holds the signature symbol index in sh_info.
+            if link != symtab or info >= len(symbols):
+                raise ValueError("invalid ELF section group")
+            info = symbols[info]
+            payload = contents(section)
+        elif link == symtab:
+            raise ValueError("unsupported reference to ELF symbol table")
+        else:
+            payload = None if kind == 8 else contents(section)  # SHT_NOBITS
+        result.append((name, kind, flags, address, size, link, info, align, stride, payload))
+    return header[:6], header[7:], result
+
+
+def verify(plans, root, unit, extra, definitions, *, symbol_order=False):
     guards = []
     constants = defaultdict(set)
     for name, source in definitions.items():
@@ -1213,7 +1312,8 @@ def verify(plans, root, unit, extra, definitions):
         for obj, symbols in zip(objects, remove):
             subprocess.run(["objcopy", *(f"--strip-symbol={symbol}" for symbol in symbols), obj],
                            cwd=root, check=True, timeout=20)
-        if objects[0].read_bytes() != objects[1].read_bytes():
+        before, after = (obj.read_bytes() for obj in objects)
+        if before != after and (not symbol_order or elf_layout(before) != elf_layout(after)):
             paths = ", ".join(str(path) for path in plans[0])
             raise ValueError(f"{unit}: ELF comparison failed for {paths}")
 
@@ -1406,6 +1506,7 @@ def main():
     parser.add_argument("--clear", action="store_true", help="group consecutive qword stores of zero")
     parser.add_argument("--strings", action="store_true", help="group repeated labeled strings with a GAS .irp")
     parser.add_argument("--tables", action="store_true", help="group repeated symbol tables with a GAS .irp")
+    parser.add_argument("--globals", action="store_true", help="group COMDAT exports into GAS .globl lists")
     parser.add_argument("--cases", action="store_true", help="group equality branches that jump to different targets")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     callers = parser.add_mutually_exclusive_group()
@@ -1560,7 +1661,8 @@ def main():
                                        installed_header=(lambda name: installed_header(root, name))
                                        if args.installed_only or args.suggest_imports else None, preserve_comments=args.comments,
                                        vary_targets=args.vary_targets, min_instructions=args.min_instructions or 3,
-                                       unmatched=args.unmatched, only_rules=args.only_rule, suggest_imports=args.suggest_imports)
+                                       unmatched=args.unmatched, only_rules=args.only_rule, suggest_imports=args.suggest_imports,
+                                       globals_list=args.globals)
         if before != after and not (args.skip_failed and str(path) in failures):
             if args.skip_failed and args.net_positive:
                 try:
@@ -1602,7 +1704,8 @@ def main():
             affected_units = [unit or path for unit in caller_units.get(path, units)]
             try:
                 for unit in affected_units:
-                    verify(({path: before}, {path: after}), root, unit, extra, used)
+                    verify(({path: before}, {path: after}), root, unit, extra, used,
+                           symbol_order=any(edit.rule == "globl_list" for edit in edits))
                 if asmr is not None:
                     verify_api(plan, asmr)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -1622,7 +1725,8 @@ def main():
         used = dict(item for path in before for item in per_file_definitions[path])
         try:
             if len(group) > 1:
-                verify((before, after), group[0][1], unit, extra, used)
+                verify((before, after), group[0][1], unit, extra, used,
+                       symbol_order=any(edit.rule == "globl_list" for plan in group for edit in plan[4]))
             if asff is not None:
                 verify_asff(after, group[0][1], unit, extra, asff)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
