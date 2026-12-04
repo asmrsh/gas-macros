@@ -48,7 +48,16 @@ COMPARE_IMMEDIATE = re.compile(
     rf"cmp([bwlq])\s+(\$(?:{IMMEDIATE}|'(?:\\.|[^'\\,])'))\s*,\s*(%[a-z][a-z0-9]*)"
 )
 BRANCH_TARGET = rf"(?:{SYMBOL}|[0-9]+[fb])"
-JUMP_EQUAL = re.compile(rf"je\s+({BRANCH_TARGET})")
+JCC_ALIASES = {
+    "jc": "jb", "jnae": "jb", "jnb": "jae", "jnc": "jae",
+    "jz": "je", "jnz": "jne",
+    "jna": "jbe", "jnbe": "ja",
+    "jpe": "jp", "jpo": "jnp",
+    "jnge": "jl", "jnl": "jge", "jng": "jle", "jnle": "jg",
+}
+DIRECT_BRANCHES = {"ja", "jae", "jb", "jbe", "je", "jg", "jge", "jl", "jle", "jmp",
+                   "jne", "jno", "jnp", "jns", "jo", "jp", "js"}
+JUMP_EQUAL = re.compile(rf"j(?:e|z)\s+({BRANCH_TARGET})")
 BRANCH_CALL = re.compile(rf"gas_je_any\s+([bwlq])\s*,\s*(%[a-z][a-z0-9]*)\s*,\s*({BRANCH_TARGET})\s*,\s*(.+)")
 WS_BRANCHES = {
     (32, 9): "gas_je_space_tab",
@@ -119,7 +128,7 @@ def whitespace_pattern(text):
     fixed = {}
     text = text.strip()
     instruction = text[:1].isalpha()
-    operand = BRANCH_TARGET if re.match(r"j(?:e|ne)\s", text) else (OPERAND if instruction else SYMBOL)
+    operand = BRANCH_TARGET if text.split(None, 1)[0] in DIRECT_BRANCHES else (OPERAND if instruction else SYMBOL)
     immediates = rf"|{FIXED_IMMEDIATE}(?=\s*(?:,|$))" if instruction else ""
     pieces = rf'("\\[a-zA-Z_]\w*"|"(?:[^"\\]|\\.)*"|\\[a-zA-Z_]\w*|\\\(\)|\s+|,{immediates})'
     for part in re.split(pieces, text):
@@ -186,7 +195,17 @@ def split_statements(line):
     if equation := LENGTH_EQU.fullmatch(line or ""):
         return (f"{equation[1]} . - {equation[2]}",)
     match = INLINE_LABEL.fullmatch(line or "")
-    return match.groups() if match else (line,)
+    if match:
+        return match[1], canonical_branch(match[2])
+    return (canonical_branch(line),)
+
+
+def canonical_branch(line):
+    if line and line.startswith("j"):
+        mnemonic = line.split(None, 1)[0]
+        if canonical := JCC_ALIASES.get(mnemonic):
+            return canonical + line[len(mnemonic):]
+    return line
 
 
 def templates():
@@ -411,6 +430,27 @@ def comparisons(lines, start):
             yield f"gas_je_any {width}, {value}, {target}, " + ", ".join(operands), 2 * len(operands), "gas_je_any"
 
 
+def branch_cases(lines, start):
+    first = COMPARE_IMMEDIATE.fullmatch(lines[start] or "")
+    if not first:
+        return
+    width, _, value = first.groups()
+    cases = []
+    targets = set()
+    for index in range(start, min(len(lines) - 1, start + 16), 2):
+        compare = COMPARE_IMMEDIATE.fullmatch(lines[index] or "")
+        branch = JUMP_EQUAL.fullmatch(lines[index + 1] or "")
+        if not compare or (compare[1], compare[3]) != (width, value) or not branch:
+            break
+        cases.extend((compare[2], branch[1]))
+        targets.add(branch[1])
+        directive = f"gas_je_cases {width}, {value}, " + ", ".join(cases)
+        if len(directive) > 120:
+            break
+        if len(cases) >= 6 and len(targets) > 1:
+            yield directive, len(cases), "gas_je_cases"
+
+
 def discover(lines, path, found, vary_registers):
     for i in range(len(lines) - 2):
         block = []
@@ -427,7 +467,7 @@ def discover(lines, path, found, vary_registers):
         for line in lines[i:i + 5]:
             if not line or not INSTRUCTION.fullmatch(line) or line.endswith(":"):
                 break
-            normalized = RIP.sub("<symbol>", " ".join(line.split()))
+            normalized = RIP.sub("<symbol>", " ".join(canonical_branch(line).split()))
             block.append(REGISTER_TOKEN.sub(register_slot, normalized) if vary_registers else normalized)
             if len(block) >= 3:
                 found[tuple(block)].append((path, i))
@@ -565,7 +605,7 @@ def select_intervals(candidates):
 
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
             sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False,
-            strings=False, tables=False, local_header=None):
+            strings=False, tables=False, cases=False, local_header=None):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -630,6 +670,9 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                 tail = ", ".join(macro_argument(captures[argument]) for argument, _ in args[:count])
                 groups[header].append((i, line_at[last] - i, f"{name} {tail}".rstrip(), name))
         groups["gas-macros/branch.inc"].extend((i, length, text, name) for text, length, name in comparisons(visible, i))
+        if cases:
+            groups["gas-macros/branch-cases.inc"].extend((i, length, text, name)
+                                                        for text, length, name in branch_cases(visible, i))
         groups["gas-macros/equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
         if stack:
             groups["gas-macros/stack.inc"].extend((i, length, text, name) for length, text, name in stack_runs(visible, i))
@@ -984,6 +1027,7 @@ def main():
     parser.add_argument("--clear", action="store_true", help="group consecutive qword stores of zero")
     parser.add_argument("--strings", action="store_true", help="group repeated labeled strings with a GAS .irp")
     parser.add_argument("--tables", action="store_true", help="group repeated symbol tables with a GAS .irp")
+    parser.add_argument("--cases", action="store_true", help="group equality branches that jump to different targets")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     parser.add_argument("--unit", type=Path, action="append", default=[],
                         help="verify a header through a GAS source that directly includes it (repeatable)")
@@ -1090,7 +1134,7 @@ def main():
         after, edits, render = rewrite(before, project_rules(root), measure, patterns, path, resolver, args.stack,
                                        args.args, *project_includes(root), vary_registers=args.vary_registers,
                                        projection=lambda header: projection(root, header), clear=args.clear,
-                                       strings=args.strings, tables=args.tables,
+                                       strings=args.strings, tables=args.tables, cases=args.cases,
                                        local_header=(lambda name: local_header(root, name)) if args.local else None)
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))

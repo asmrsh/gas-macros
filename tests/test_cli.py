@@ -234,7 +234,7 @@ demo:
 .include "gas-macros/branch.inc"
 .text
     cmpb $' ', %al
-    je 1f
+    jz 1f
     cmpb $'\t', %al
     je 1f
     gas_je_any l, %eax, .Ldone, $' ', $'\t', $'\n', $'\r'
@@ -294,6 +294,31 @@ other: .asciz "with NUL"
         self.assertIn("gas_je_any l, %eax, 1f, $0x21, $-1", output)
         self.assertIn("cmpq $2, %rax\n    je 2f\n    cmpq $3, %rax", output)
         self.assertEqual(self.cli("scan")["files"], [])
+
+    def test_branch_cases_preserve_order_targets_and_fallthrough(self):
+        self.file.write_text(r"""
+.include "gas-macros/branch-cases.inc"
+.text
+    cmpb $'x', %al
+    jz 1f
+    cmpb $'y', %al
+    je 3f
+    cmpb $'x', %al
+    je 2f
+    movq $9, %rax
+1:
+    ret
+2:
+    ret
+3:
+    ret
+""".lstrip())
+        self.assertEqual(self.cli("scan")["files"], [])
+        report = self.cli("apply", "--cases", "-I", HEADERS)
+        self.assertEqual(report["files"][0]["rules"], {"gas_je_cases": 1})
+        self.assertTrue(report["files"][0]["verified"])
+        self.assertIn("gas_je_cases b, %al, $'x', 1f, $'y', 3f, $'x', 2f\n    movq $9, %rax",
+                      self.file.read_text())
 
     def test_wrong_macro_preserves_source(self):
         headers = self.root / "include" / "gas-macros"
@@ -666,6 +691,24 @@ other: .asciz "with NUL"
         self.assertTrue(self.file.read_text().endswith(
             ".text\n    push_pair\n    push_pair %rsi\n    push_pair %rax, %rdx\n"
         ))
+
+    def test_local_branch_templates_match_only_equivalent_conditions(self):
+        self.file.write_text(
+            ".text\n"
+            ".macro limit value, fail\n"
+            "    cmpq $9, \\value\n    jae \\fail\n.endm\n"
+            "    cmpq $9, %rdi\n    jnc 1f\n"
+            "    cmpq $9, %rsi\n    jnb 1f\n"
+            "    cmpq $9, %rdx\n    jb 1f\n"
+            "    cmpq $9, %r8\n    ja 1f\n"
+            "1:\n    ret\n"
+        )
+        report = self.cli("apply", "--local", "--net-positive")
+        self.assertEqual(report["files"][0]["rules"], {"limit": 2})
+        self.assertTrue(report["files"][0]["verified"])
+        source = self.file.read_text()
+        self.assertIn("    limit %rdi, 1f\n    limit %rsi, 1f\n", source)
+        self.assertIn("    cmpq $9, %rdx\n    jb 1f\n    cmpq $9, %r8\n    ja 1f\n", source)
 
     def test_api_check_rejects_a_byte_identical_rewrite_before_writing(self):
         initial = (

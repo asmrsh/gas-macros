@@ -78,6 +78,10 @@ and `%rcx`.
 `gas-macros/branch.inc` provides `gas_je_any width, value, target, immediates...`.
 It emits a comparison and conditional jump for every immediate, in order.
 Use `b`, `w`, `l` or `q` for the operand width.
+`gas-macros/branch-cases.inc` provides
+`gas_je_cases b, %al, $'h', .Lhelp, $'v', .Lversion` for ordered tests
+with individual targets and a fallthrough. Pass `--cases` for verified
+rewrites of three or more tests with different targets.
 
 From 0.1.9, `gas_je_space_tab width, value, target` compares space and tab.
 `gas_je_json_space width, value, target` compares space, tab, LF and CR.
@@ -123,6 +127,8 @@ Use `scan` for read-only suggestions. `--discover` reports repeated instruction 
 Linear templates can match `label: .ascii "..."` on one line or on separate
 lines. The scanner omits trailing parameters when their captured operands
 equal the declared defaults, and keeps spaces inside string literals significant.
+It matches equivalent x86 conditional jump spellings, such as `je` and
+`jz`, while keeping branch targets and conditions significant.
 Use `--strings` to group consecutive `.asciz` declarations such as
 `op_mov: .asciz "mov"`, `reg_rax: .asciz "%rax"`, or `dir_text: .asciz ".text"` into native GAS `.irp`
 lists. Each group uses one consistent label prefix and string prefix. This
