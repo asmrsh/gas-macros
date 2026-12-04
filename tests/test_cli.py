@@ -1243,6 +1243,24 @@ other: .asciz "with NUL"
             self.assertIn("generated API differs", error)
         self.assertEqual(self.file.read_text(), initial)
 
+    def test_api_check_uses_advertised_limit_for_large_sources(self):
+        verify_api = runpy.run_path(str(CLI))["verify_api"]
+        source = "# " + "x" * (256 << 10) + "\n"
+        asmr = self.root / "test-asmr"
+        asmr.write_text(
+            '#!/bin/sh\n'
+            'if [ "$2" = "--max-source-bytes" ]; then echo 4194304; exit; fi\n'
+            'echo ".extern exported"\n'
+        )
+        asmr.chmod(0o755)
+        plan = self.file, self.root, source, source, []
+        verify_api(plan, asmr)
+        stale = self.root / "old-asmr"
+        stale.write_text('#!/bin/sh\necho ".extern exported"\n')
+        stale.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "source exceeds the asmr api input limit"):
+            verify_api(plan, stale)
+
     def test_discover_with_register_families(self):
         before = """.text
     xorl %eax, %eax

@@ -1338,10 +1338,23 @@ def verify(plans, root, unit, extra, definitions, *, symbol_order=False):
             raise ValueError(f"{unit}: ELF comparison failed for {paths}")
 
 
+LEGACY_API_LIMIT = (256 << 10) - 2
+
+
+@cache
+def api_source_limit(asmr):
+    result = subprocess.run([asmr, "api", "--max-source-bytes"], text=True, capture_output=True,
+                            timeout=20, check=False)
+    size = result.stdout.strip()
+    if not result.returncode and re.fullmatch(r"[0-9]+", size):
+        return int(size)
+    return LEGACY_API_LIMIT
+
+
 def verify_api(plan, asmr):
     path, root, before, after, _ = plan
-    # The native extractor reserves two bytes in its 256 KiB source buffer.
-    if any(len(source.encode()) > (256 << 10) - 2 for source in (before, after)):
+    size = max(len(source.encode()) for source in (before, after))
+    if size > LEGACY_API_LIMIT and size > api_source_limit(asmr):
         raise ValueError(f"{path}: source exceeds the asmr api input limit")
     with tempfile.TemporaryDirectory(prefix="gas-macro-api-") as temp:
         source_path = Path(temp, "source.s")
