@@ -246,6 +246,9 @@ Use `--min-instructions 2` to include pairs, or raise the minimum up to five.
 Add `--vary-targets` to group local branch targets such as `.Ldone` and `1f`.
 Within one pattern, repeated targets share a placeholder and distinct targets
 keep distinct placeholders. These options affect discovery only.
+Add `--vary-immediates` to group numeric and character immediates. Equal
+literal values in a pattern share one `$<immN>` placeholder. Symbolic
+expressions and memory displacements keep their original spelling.
 Add `--unmatched` to omit sequences already covered by a recognized macro
 template. Discovery can recognize a template even when the project has yet to
 install its exported header.

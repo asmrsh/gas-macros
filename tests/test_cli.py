@@ -1329,6 +1329,29 @@ other: .asciz "with NUL"
         self.assertEqual(patterns[0]["matches"], 3)
         self.assertEqual(patterns[0]["pattern"][1::2], ["je <target1>"] * 2)
 
+    def test_discover_literal_immediates_preserves_repeated_values(self):
+        block = (
+            "    movl ${value}, %eax\n    cmpb ${char}, {offset}(%rdi)\n"
+            "    jne .Ldone\n    addl ${other}, %eax\n"
+        )
+        before = ".text\n" + "".join(
+            f".L{i}:\n" + block.format(value=value, char=char, offset=offset, other=other)
+            for i, (value, char, offset, other) in enumerate((
+                ("9", r"'\t'", 4, "13"), ("0x20", "' '", 4, "17"), ("65", "'A'", 4, "19"),
+                ("9", "' '", 4, "17"), ("32", "' '", 8, "17"),
+                ("(4+5)", r"'\t'", 4, "13"),
+            ))
+        ) + ".Ldone:\n    ret\n"
+        self.file.write_text(before)
+        options = ("--discover", "5", "--min-instructions", "4")
+        self.assertEqual(self.cli("scan", *options)["discovered"], [])
+        candidate, = self.cli("scan", *options, "--vary-immediates")["discovered"]
+        self.assertEqual(candidate["matches"], 3)
+        self.assertEqual(candidate["pattern"], [
+            "movl $<imm1>, %eax", "cmpb $<imm1>, 4(%rdi)", "jne .Ldone", "addl $<imm2>, %eax",
+        ])
+        self.assertEqual(self.file.read_text(), before)
+
     def test_dec_accumulate_preserves_operand_order(self):
         step = "    imulq $10, %rax, %rax\n    addq %rcx, %rax\n    incq %rdi\n"
         other = step.replace("addq %rcx, %rax", "addq %rcx, %rdx")
