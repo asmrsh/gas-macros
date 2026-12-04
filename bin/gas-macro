@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 import difflib
 from functools import cache
 import hashlib
+from heapq import heappop, heappush
 import json
 import os
 from pathlib import Path
@@ -356,20 +357,27 @@ def local_templates(lines, path, read_header, excluded):
     disabled = set(excluded)
     purges = defaultdict(list)
     visited = set()
-    pending = [(path, lines, None)]
+    guarded = set()
+    # Nested headers share the position of the root's include that reached them.
+    serial = 0
+    pending = [(0, serial, path, lines)]
     while pending:
-        origin, source, first_use = pending.pop()
+        first_use, _, origin, source = heappop(pending)
         if (origin, first_use) in visited:
             continue
         visited.add((origin, first_use))
         insert, wrapped = import_position(source)
+        if wrapped:
+            if origin in guarded:
+                continue
+            guarded.add(origin)
         depth = 0
         for i, line in enumerate(source):
             clean = line.strip()
             if wrapped and i in {insert - 2, insert - 1}:
                 continue
             if match := re.match(r"\.purgem\s+([^\s#]+)", clean):
-                if depth or first_use is not None:
+                if depth or first_use:
                     disabled.add(match[1])
                 else:
                     purges[match[1]].append(i)
@@ -377,11 +385,12 @@ def local_templates(lines, path, read_header, excluded):
                 # Conditional or nested definitions cannot be assumed visible.
                 limit = next((end for end in range(i + 1, len(source))
                               if source[end].strip() == ".endm"), len(source))
-                start = limit + 1 if first_use is None else first_use
+                start = first_use or limit + 1
                 declarations[match[1]].append((depth, source, i, start, origin))
             if depth == 0 and (include := LITERAL_INCLUDE.fullmatch(clean)):
                 if (header := read_header(include[2])) is not None:
-                    pending.append((*header, i + 1 if first_use is None else first_use))
+                    serial += 1
+                    heappush(pending, (first_use or i + 1, serial, *header))
             if OPEN.match(clean):
                 depth += 1
             elif CLOSE.match(clean):

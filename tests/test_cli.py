@@ -1087,6 +1087,23 @@ other: .asciz "with NUL"
         self.assertEqual(self.file.read_text(), ".text\n" + block + '.include "outer.inc"\n'
                          + "    local_call\n.purgem local_call\n" + block)
 
+    def test_guarded_macro_uses_the_first_reachable_include(self):
+        block = "    movq $28, %rax\n    movq %rax, %rdi\n    syscall\n"
+        headers = self.root / "include"
+        headers.mkdir()
+        (headers / "outer.inc").write_text('.include "inner.inc"\n')
+        (headers / "inner.inc").write_text(
+            ".ifndef INNER_INC\n.equ INNER_INC, 1\n.macro local_call\n" + block + ".endm\n.endif\n"
+        )
+        early = '.include "outer.inc"\n'
+        late = '.include "inner.inc"\n'
+        self.file.write_text(".text\n" + block + early + block + late + block)
+        report = self.cli("apply", "--local", "--net-positive")
+        self.assertEqual(report["files"][0]["rules"], {"local_call": 2})
+        self.assertTrue(report["files"][0]["verified"])
+        self.assertEqual(self.file.read_text(), ".text\n" + block + early
+                         + "    local_call\n" + late + "    local_call\n")
+
     def test_templates_omit_only_trailing_defaults(self):
         self.file.write_text(
             ".macro push_pair first=%rax, second=%rdi\n    pushq \\first\n    pushq \\second\n.endm\n"
