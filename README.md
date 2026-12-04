@@ -180,6 +180,9 @@ rechecks savings after rejections and keeps profitable verified groups intact.
 Pass `--only-rule NAME` to limit a scan or apply to a rule shown in the report.
 Repeat it to select several rules. Optional rules still use their feature flags,
 for example `--strings --only-rule irp_asciz`.
+Use `--compact-includes` to group adjacent sparse includes, or includes
+added by the same verified rewrite, using an installed projection header.
+The projection must cover exactly those locked files.
 Use `scan --suggest-imports` to see matching bundled templates that need a
 sparse import. The report groups exact export names by project and marks
 their replacements as unverified. Check the exports with `asmr reuse plan`

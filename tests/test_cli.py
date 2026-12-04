@@ -504,6 +504,53 @@ second_function:
         self.assertIn("    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n", self.file.read_text())
         self.assertGreater(report["verified_net_saved"], 0)
 
+    def test_compact_includes_needs_an_exact_set_of_verified_sparse_files(self):
+        includes = self.root / ".asmr/include"
+        files = []
+        for name, data in {"gas_nop5": "0x0f, 0x1f, 0x44, 0x00, 0x00",
+                           "gas_nop8": "0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00"}.items():
+            guard = "ASMR_REUSE_" + hashlib.sha256(f"gas-macros::{name}".encode()).hexdigest()[:24]
+            source = f".ifndef {guard}\n.equ {guard}, 1\n.macro {name}\n    .byte {data}\n.endm\n.endif\n"
+            header = includes / f"asmr-reuse/gas-macros/{name}.inc"
+            header.parent.mkdir(parents=True, exist_ok=True)
+            header.write_text(source)
+            files.append({"kind": "inc", "name": f"gas-macros/{name}",
+                          "sha256": hashlib.sha256(source.encode()).hexdigest()})
+        (self.root / "asmr.reuse.lock").write_text(json.dumps({"files": files, "versions": {"gas-macros": "1"}}))
+        projection = includes / "gas-macros/nop.inc"
+        projection.parent.mkdir()
+        direct = "".join(f'.include "asmr-reuse/{entry["name"]}.inc"\n' for entry in files)
+        projection.write_text(direct)
+        flags = ("--compact-includes", "--net-positive")
+
+        original = "".join(reversed(direct.splitlines(keepends=True))) + ".text\n    gas_nop5\n    gas_nop8\n    ret\n"
+        self.file.write_text(original)
+        report = self.cli("apply", *flags, "--only-rule", "projected_include_list")
+        self.assertEqual(report["files"][0]["rules"], {"projected_include_list": 1})
+        self.assertEqual(report["verified_definition_cost"], 0)
+        self.assertEqual(self.file.read_text().count(".include "), 1)
+        self.assertIn('.include "gas-macros/nop.inc"', self.file.read_text())
+
+        self.file.write_text(".text\n" + (
+            "    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n"
+            "    .byte 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00\n"
+        ) * 8 + "    ret\n")
+        report = self.cli("apply", "--compact-includes")
+        copied, = report["files"]
+        self.assertEqual(copied["rules"], {"gas_nop5": 8, "gas_nop8": 8})
+        self.assertEqual(copied["used_sparse_exports"], ["gas-macros::gas_nop5", "gas-macros::gas_nop8"])
+        self.assertEqual(self.file.read_text().count(".include "), 1)
+        self.assertIn('.include "gas-macros/nop.inc"', self.file.read_text())
+
+        self.file.write_text(original.replace("gas_nop8.inc\"\n", 'gas_nop8.inc" # keep this note\n'))
+        self.assertEqual(self.cli("apply", *flags)["files"], [])
+        self.file.write_text(original)
+        projection.write_text(direct + '.include "asmr-reuse/gas-macros/gas_nop16.inc"\n')
+        self.assertEqual(self.cli("apply", *flags)["files"], [])
+        projection.write_text(direct)
+        (includes / "asmr-reuse/gas-macros/gas_nop8.inc").write_text(".macro gas_nop8\n.endm\n")
+        self.assertEqual(self.cli("apply", *flags)["files"], [])
+
     def test_whitespace_rewrites_preserve_order_and_local_labels(self):
         self.file.write_text(r"""
 .include "gas-macros/branch.inc"

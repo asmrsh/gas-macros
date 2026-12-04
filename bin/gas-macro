@@ -47,6 +47,7 @@ PACKAGE = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
 SPARSE_HEADER = re.compile(rf"{PACKAGE}/{SYMBOL}")
 EXPORT = re.compile(rf"({PACKAGE})::({SYMBOL})")
 SPARSE_PREFIX = "asmr-reuse/"
+SYMBOL_ORDER_RULES = {"globl_list", "projected_include_list"}
 GUARDED_EQU = re.compile(rf"\.ifndef ({SYMBOL})\n\.equ \1, ({INTEGER})\n\.endif\n")
 OPEN = re.compile(r"\.(?:if\w*|macro|irp|irpc|rept)(?:\s|$)")
 CLOSE = re.compile(r"\.(?:endif|endm|endr)(?:\s|$)")
@@ -793,7 +794,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False,
             strings=False, tables=False, cases=False, local_header=None, installed_header=None, preserve_comments=False,
             vary_targets=False, min_instructions=3, unmatched=False, only_rules=(), suggest_imports=False,
-            globals_list=False, vary_immediates=False, context_includes=None):
+            globals_list=False, vary_immediates=False, context_includes=None, include_groups=()):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -906,15 +907,31 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         result = list(lines)
         for edit in sorted(edits, key=lambda e: e.start, reverse=True):
             result[edit.start:edit.end] = [edit.text]
-        headers = sorted({
+        headers = {
             f"{SPARSE_PREFIX}{e.required_export.replace('::', '/')}.inc" if e.required_export else e.header
             for e in edits if e.header is not None
-        })
-        result[insert:insert] = [f'.include "{header}"{newline}' for header in headers]
+        }
+        for header, members in include_groups:
+            if members <= headers:
+                headers.difference_update(members)
+                headers.add(header)
+        result[insert:insert] = [f'.include "{header}"{newline}' for header in sorted(headers)]
         return "".join(result)
 
     newline = "\r\n" if "\r\n" in src and "\n" not in src.replace("\r\n", "") else "\n"
     candidates = defaultdict(list)
+    if not only_rules or "projected_include_list" in only_rules:
+        for header, members in include_groups:
+            width = len(members)
+            for start in range(len(lines) - width + 1):
+                end = start + width
+                includes = [LITERAL_INCLUDE.fullmatch(line.strip()) if visible[index] else None
+                            for index, line in enumerate(lines[start:end], start)]
+                if all(includes) and {match[2] for match in includes} == members:
+                    text = f'.include "{header}"{newline}'
+                    saving = measure("".join(lines[start:end])) - measure(text)
+                    if saving > 0:
+                        candidates[None].append((saving, Edit(start, end, text, None, "projected_include_list")))
     if globals_list and (not only_rules or "globl_list" in only_rules):
         if edit := group_globals(lines, visible, newline):
             saving = measure("".join(lines[edit.start:edit.end])) - measure(edit.text)
@@ -1539,6 +1556,8 @@ def main():
     parser.add_argument("--verify", action="store_true", help="resolve constants and compare ELF in a read-only scan")
     parser.add_argument("--api-check", action="store_true", help="also compare the generated asmr api contracts")
     parser.add_argument("--asff-check", action="store_true", help="also run ASFF on the proposed assembly units")
+    parser.add_argument("--compact-includes", action="store_true",
+                        help="group exact sets of sparse includes using installed projection headers")
     parser.add_argument("--skip-failed", action="store_true", help="apply independent rewrites that pass verification")
     parser.add_argument("--macro", metavar="PACKAGE::MACRO", action="append", default=[],
                         help="use an additional GAS macro template from asmr.reuse.lock")
@@ -1667,6 +1686,33 @@ def main():
         return projected_exports(root, header, extra)
 
     @cache
+    def include_groups(root):
+        if not args.compact_includes:
+            return ()
+        sparse = project_includes(root)[0]
+        include = root / ".asmr/include"
+        groups = []
+        for path in sorted(include.glob("*/*.inc")):
+            header = path.relative_to(include).as_posix()
+            if not re.fullmatch(rf"{PACKAGE}/[A-Za-z0-9_.-]+\.inc", header):
+                continue
+            expanded = projection(root, header)
+            members = frozenset(expanded)
+            if len(members) < 2 or len(members) != len(expanded) or not members <= sparse.keys():
+                continue
+            # A projection may only take the place of the same verified sparse files.
+            try:
+                for member in members:
+                    locked_source(root, member, sparse, extra)
+            except (OSError, ValueError):
+                continue
+            direct = "".join(f'.include "{member}"\n' for member in sorted(members))
+            saving = measure(direct) - measure(f'.include "{header}"\n')
+            if saving > 0:
+                groups.append((saving, header, members))
+        return tuple((header, members) for _, header, members in sorted(groups, key=lambda item: (-item[0], item[1])))
+
+    @cache
     def installed_header(root, header):
         return find_include(root, header, extra) is not None
 
@@ -1712,7 +1758,7 @@ def main():
                                        vary_targets=args.vary_targets, min_instructions=args.min_instructions or 3,
                                        unmatched=args.unmatched, only_rules=args.only_rule, suggest_imports=args.suggest_imports,
                                        globals_list=args.globals, vary_immediates=args.vary_immediates,
-                                       context_includes=context_headers[root])
+                                       context_includes=context_headers[root], include_groups=include_groups(root))
         if before != after and not (args.skip_failed and str(path) in failures):
             if args.skip_failed and args.net_positive:
                 try:
@@ -1764,7 +1810,7 @@ def main():
             try:
                 for unit in affected_units:
                     verify(({path: before}, {path: after}), root, unit, extra, used,
-                           symbol_order=any(edit.rule == "globl_list" for edit in edits))
+                           symbol_order=any(edit.rule in SYMBOL_ORDER_RULES for edit in edits))
                 if asmr is not None:
                     verify_api(plan, asmr)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -1785,7 +1831,7 @@ def main():
         try:
             if len(group) > 1:
                 verify((before, after), group[0][1], unit, extra, used,
-                       symbol_order=any(edit.rule == "globl_list" for plan in group for edit in plan[4]))
+                       symbol_order=any(edit.rule in SYMBOL_ORDER_RULES for plan in group for edit in plan[4]))
             if asff is not None:
                 verify_asff(after, group[0][1], unit, extra, asff)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
