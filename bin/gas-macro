@@ -52,10 +52,10 @@ RUST_SYMBOL = r"_R[A-Za-z0-9_]+"
 RUST_CALL = re.compile(rf"(?P<opcode>(?:call|jmp)q?[ \t]+)(?P<target>{RUST_SYMBOL})")
 RUST_LABEL = re.compile(rf"({RUST_SYMBOL}):")
 PUBLIC_SYMBOLS = re.compile(r"\.(?:global|globl|weak|weakref|symver)[ \t]+(.+)")
-RUST_SECTION = re.compile(rf'\.section\s+(\.text(?:\.unlikely)?)\.({RUST_SYMBOL}),\s*"ax",\s*@progbits')
+RUST_SECTION = re.compile(rf'\.section\s+(\.text(?:\.unlikely)?)\.({PARAMETER}),\s*"ax",\s*@progbits')
 RUST_ALIGN = re.compile(r"\.p2align\s+(\d+)")
-RUST_TYPE = re.compile(rf"\.type\s+({RUST_SYMBOL}),\s*@function")
-RUST_SIZE = re.compile(rf"\.size\s+({RUST_SYMBOL}),\s*(\.L\w+)-\1")
+RUST_TYPE = re.compile(rf"\.type\s+({PARAMETER}),\s*@function")
+RUST_SIZE = re.compile(rf"\.size\s+({PARAMETER}),\s*(\.L\w+)-\1")
 RUST_SECTION_MACRO = r""".macro gas_rust_section symbol, align=4, section=.text
     .section \section\().\symbol,"ax",@progbits
     .ifnc \align,none
@@ -1837,7 +1837,7 @@ def main():
     parser.add_argument("--rust-call-aliases", action="store_true",
                         help="shorten repeated direct calls to local Rust symbols with GAS aliases")
     parser.add_argument("--rust-declarations", action="store_true",
-                        help="group repeated Rust function section, type and size declarations with GAS macros")
+                        help="group repeated compiler function section, type and size declarations with GAS macros")
     parser.add_argument("--cases", action="store_true", help="group equality branches that jump to different targets")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     callers = parser.add_mutually_exclusive_group()

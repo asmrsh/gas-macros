@@ -240,9 +240,9 @@ reorders symbol indexes. Use a current ASMR and ASFF for `--api-check` and
 Use `--rust-call-aliases` on generated Rust assembly to abbreviate repeated
 direct calls to a local Rust function. The tool derives a readable GAS alias
 using GNU `c++filt`, then verifies emitted code, symbols and relocations.
-Use `--rust-declarations` to group repeated Rust function section, type and
-size directives into local GAS macros. The rewrite keeps the function symbol,
-section flags, explicit alignment and size expression.
+Use `--rust-declarations` to group compiler-generated function section, type
+and size directives into local GAS macros. The rewrite also handles public FFI
+symbols and keeps their names, section flags, alignment and size expressions.
 The report also gives net savings after reading those definitions. Verified
 net savings count only the definitions needed by verified rewrites.
 Add `--net-positive` to skip groups that would cost more than they save.

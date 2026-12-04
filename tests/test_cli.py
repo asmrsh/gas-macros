@@ -155,7 +155,9 @@ class MacroCLI(unittest.TestCase):
         source = []
         for i, (section, alignment) in enumerate(((".text", "4"), (".text.unlikely", ""),
                                                    (".text", "3"), (".text", "4"))):
-            name = f"{target}_{i}"
+            name = f"{target}_{i}" if i != 3 else "public_ffi_entry"
+            if i == 3:
+                source.append(f".globl {name}\n")
             source.append(f'.section {section}.{name},"ax",@progbits\n')
             if alignment:
                 source.append(f"    .p2align {alignment}\n")
@@ -170,7 +172,8 @@ class MacroCLI(unittest.TestCase):
         self.assertIn(f"gas_rust_section {target}_0\n", rewritten)
         self.assertIn(f"gas_rust_section {target}_1, none, .text.unlikely\n", rewritten)
         self.assertIn(f"gas_rust_section {target}_2, 3\n", rewritten)
-        self.assertIn(f"gas_rust_size {target}_3, .Lend3\n", rewritten)
+        self.assertIn(".globl public_ffi_entry\n    gas_rust_section public_ffi_entry\n", rewritten)
+        self.assertIn("gas_rust_size public_ffi_entry, .Lend3\n", rewritten)
         self.assertIn(other, rewritten)
         self.assertEqual(self.cli("scan", "--rust-declarations")["files"], [])
 
