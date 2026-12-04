@@ -78,6 +78,27 @@ class MacroCLI(unittest.TestCase):
         self.assertTrue(result["files"][0]["verified"])
         self.assertIn(".gas_rodata_comdat example_constant", self.file.read_text())
 
+    def test_space_tab_branch_preserves_local_labels_and_fallthrough(self):
+        chars = "    cmpl $' ', %eax\n    je 1f\n    cmpl $'\\t', %eax\n    jne 2f\n"
+        numbers = "    cmpb $0x20, 1(%rdi)\n    je 1f\n    cmpb $011, 1(%rdi)\n    jne 2f\n"
+        distinct_values = numbers.replace("$011, 1(%rdi)", "$011, 2(%rdi)")
+        source = ".text\n" + chars + numbers + distinct_values + "    ret\n1:\n    ret\n2:\n    ret\n"
+        self.file.write_text(source)
+        result = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(result["files"][0]["rules"], {"gas_space_tab_branch": 2})
+        self.assertTrue(result["files"][0]["verified"])
+        output = self.file.read_text()
+        self.assertIn("gas_space_tab_branch l, %eax, 1f, 2f", output)
+        self.assertIn("gas_space_tab_branch b, 1(%rdi), 1f, 2f", output)
+        self.assertIn(distinct_values, output)
+
+        # An older installed combined header takes precedence over the bundled definition.
+        installed = self.root / "include/gas-macros/branch.inc"
+        installed.parent.mkdir(parents=True)
+        installed.write_text(".macro gas_je_space_tab width, value, target\n.endm\n")
+        self.file.write_text(source)
+        self.assertEqual(self.cli("scan", "--verify", "-I", HEADERS)["files"], [])
+
     def test_overlapping_constant_batches_preserve_long_runs(self):
         values = [1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 11, 12, 13, 14, 15, 16, 17]
         self.file.write_text("".join(f".equ PREFIX_{chr(65 + i)}, {value}\n" for i, value in enumerate(values)))

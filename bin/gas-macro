@@ -21,6 +21,8 @@ SUFFIXES = {".s", ".inc"}
 IGNORED = {"build", "dist", "target", "vendor", "node_modules", "__pycache__"}
 SYMBOL = r"[A-Za-z_.$][A-Za-z0-9_.$]*"
 INTEGER = r"[+-]?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)"
+CHAR_IMMEDIATE = r"'(?:(?!['\\])[ -~]|\\[tnr\\'])'"
+FIXED_IMMEDIATE = rf"\$(?:{INTEGER}|{CHAR_IMMEDIATE})"
 IMMEDIATE = rf"(?:{INTEGER}|{SYMBOL})"
 REGISTER = r"%[a-z][a-z0-9]*"
 INDEX = rf"{REGISTER}(?:\s*,\s*[1248])?"
@@ -42,10 +44,9 @@ COMPARE_IMMEDIATE = re.compile(
 BRANCH_TARGET = rf"(?:{SYMBOL}|[0-9]+[fb])"
 JUMP_EQUAL = re.compile(rf"je\s+({BRANCH_TARGET})")
 BRANCH_CALL = re.compile(rf"gas_je_any\s+([bwlq])\s*,\s*(%[a-z][a-z0-9]*)\s*,\s*({BRANCH_TARGET})\s*,\s*(.+)")
-SPACE_TAB = ("$' '", r"$'\t'")
 WS_BRANCHES = {
-    SPACE_TAB: "gas_je_space_tab",
-    SPACE_TAB + (r"$'\n'", r"$'\r'"): "gas_je_json_space",
+    (32, 9): "gas_je_space_tab",
+    (32, 9, 10, 13): "gas_je_json_space",
 }
 STACK = re.compile(r"(pushq|popq)\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))")
 ARG_MOVE = re.compile(r"movq\s+%(rdi|rsi|rdx|rcx|r8|r9)\s*,\s*%(r(?:ax|bx|cx|dx|si|di|sp|bp|[89]|1[0-5]))")
@@ -108,22 +109,24 @@ def whitespace_pattern(text):
     pattern = []
     bound = set()
     fixed = {}
-    instruction = text.strip()[:1].isalpha()
-    immediates = rf"|\${INTEGER}(?=\s*(?:,|$))" if instruction else ""
+    text = text.strip()
+    instruction = text[:1].isalpha()
+    operand = BRANCH_TARGET if re.match(r"j(?:e|ne)\s", text) else (OPERAND if instruction else SYMBOL)
+    immediates = rf"|{FIXED_IMMEDIATE}(?=\s*(?:,|$))" if instruction else ""
     pieces = rf'("\\[a-zA-Z_]\w*"|\\[a-zA-Z_]\w*|\\\(\)|\s+|,{immediates})'
-    for part in re.split(pieces, text.strip()):
+    for part in re.split(pieces, text):
         if part == r"\()":
             continue
         if part.startswith(('"\\', "\\")):
             quoted = part.startswith('"')
             name = part[2:-1] if quoted else part[1:]
-            operand = r'"(?:[^"\\]|\\.)*"' if quoted else (OPERAND if instruction else SYMBOL)
-            pattern.append(rf"(?P<{name}>{operand})" if name not in bound else rf"(?P={name})")
+            argument = r'"(?:[^"\\]|\\.)*"' if quoted else operand
+            pattern.append(rf"(?P<{name}>{argument})" if name not in bound else rf"(?P={name})")
             bound.add(name)
-        elif re.fullmatch(rf"\${INTEGER}", part):
+        elif re.fullmatch(FIXED_IMMEDIATE, part):
             name = f"__imm{len(fixed)}"
             fixed[name] = integer(part[1:])
-            pattern.append(rf"\$(?P<{name}>{IMMEDIATE})")
+            pattern.append(rf"\$(?P<{name}>{IMMEDIATE}|{CHAR_IMMEDIATE})")
         elif part == ",":
             pattern.append(r"\s*,\s*")
         elif part.isspace():
@@ -134,6 +137,9 @@ def whitespace_pattern(text):
 
 
 def integer(text):
+    if re.fullmatch(CHAR_IMMEDIATE, text):
+        value = text[1:-1]
+        return ord({r"\t": "\t", r"\n": "\n", r"\r": "\r", r"\\": "\\", r"\'": "'"}.get(value, value))
     if not re.fullmatch(INTEGER, text):
         return None
     digits = text.lstrip("+-").lower()
@@ -304,7 +310,8 @@ def comparisons(lines, start):
     if match := BRANCH_CALL.fullmatch(line):
         width, value, target, tail = match.groups()
         operands = tuple(part.strip() for part in tail.split(","))
-        if macro := WS_BRANCHES.get(operands):
+        values = tuple(integer(part[1:]) if part.startswith("$") else None for part in operands)
+        if macro := WS_BRANCHES.get(values):
             yield f"{macro} {width}, {value}, {target}", 1, macro
         return
     first = COMPARE_IMMEDIATE.fullmatch(line)
@@ -325,7 +332,7 @@ def comparisons(lines, start):
             break
         operands.append(compare[2])
     if len(operands) > 1:
-        if macro := WS_BRANCHES.get(tuple(operands)):
+        if macro := WS_BRANCHES.get(tuple(integer(part[1:]) for part in operands)):
             yield f"{macro} {width}, {value}, {target}", 2 * len(operands), macro
         else:
             yield f"gas_je_any {width}, {value}, {target}, " + ", ".join(operands), 2 * len(operands), "gas_je_any"
@@ -772,10 +779,21 @@ def main():
     @cache
     def project_rules(root):
         headers = project_includes(root)[0]
-        selected = rules + tuple(locked_templates(args.macro, root, headers, extra))
+        selected = []
+        for rule in rules:
+            name, _, _, header = rule
+            locked = f"{SPARSE_PREFIX}gas-macros/{name}.inc"
+            installed = find_include(root, header, extra)
+            if locked in headers or installed is None or matching_declarations(header_lines(installed), name):
+                selected.append(rule)
+        selected.extend(locked_templates(args.macro, root, headers, extra))
         if args.locked:
-            selected += tuple(discover_locked_templates(root, headers, extra, {rule[0] for rule in selected}))
+            selected.extend(discover_locked_templates(root, headers, extra, {rule[0] for rule in selected}))
         return selected
+
+    @cache
+    def header_lines(path):
+        return path.read_text().splitlines()
 
     @cache
     def projection(root, header):

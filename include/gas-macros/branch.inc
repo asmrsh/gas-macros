@@ -14,6 +14,15 @@
     gas_je_any \width, \value, \target, $' ', $'\t'
 .endm
 
+# Spaces jump to space. Tabs fall through. Other bytes jump to other.
+# gas-macro: match
+.macro gas_space_tab_branch width, value, space, other
+    cmp\width\() $' ', \value
+    je \space
+    cmp\width\() $'\t', \value
+    jne \other
+.endm
+
 # JSON whitespace: space, tab, LF, CR, in that comparison order.
 .macro gas_je_json_space width, value, target
     gas_je_any \width, \value, \target, $' ', $'\t', $'\n', $'\r'

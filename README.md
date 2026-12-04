@@ -75,6 +75,10 @@ spaces and tabs in a NUL-terminated string and leaves the first other byte
 zero-extended in a 32-bit register. Use distinct registers for cursor and value.
 All three macros are available as individual ASMR imports.
 
+In 0.1.10, `gas_space_tab_branch width, value, space, other` branches to `space`
+for a space and to `other` for any value besides space or tab. A tab falls through.
+The scanner recognizes equivalent character and numeric immediates in this sequence.
+
 ```asm
 .include "gas-macros/branch.inc"
     gas_je_any b, %al, .Lspace, $' ', $'\t', $'\n', $'\r'
