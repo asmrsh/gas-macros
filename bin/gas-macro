@@ -888,6 +888,31 @@ def find_include(root, name, extra):
     return None
 
 
+def literal_includes(source, resolve):
+    return {name: path for name in dict.fromkeys(m[2] for m in LITERAL_INCLUDE.finditer(source))
+            if (path := resolve(name)) is not None}
+
+
+def resolve_local_include(root, name, extra):
+    include = find_include(root, name, extra)
+    if include is not None:
+        path = include.resolve()
+        if path.is_relative_to(root) or any(path.is_relative_to(directory) for directory in extra):
+            return path
+    return None
+
+
+def include_tree(unit, read):
+    sources = {}
+    pending = [unit]
+    while pending:
+        path = pending.pop()
+        if path not in sources:
+            source, includes = sources[path] = read(path)
+            pending.extend(includes.values())
+    return sources
+
+
 def workspace_header_units(paths, extra):
     headers = {path.resolve(): path for path in paths if path.suffix == ".inc"}
     if not headers:
@@ -896,20 +921,21 @@ def workspace_header_units(paths, extra):
 
     @cache
     def resolve(root, name):
-        include = find_include(root, name, extra)
-        return headers.get(include.resolve()) if include is not None else None
+        return resolve_local_include(root, name, extra)
+
+    @cache
+    def read(root, path):
+        source = path.read_text(errors="surrogateescape")
+        return source, literal_includes(source, lambda name: resolve(root, name))
 
     for path in paths:
         if path.suffix != ".s":
             continue
-        try:
-            source = path.read_text()
-        except UnicodeDecodeError:
-            continue
         root = project_root(path.parent)
-        for match in LITERAL_INCLUDE.finditer(source):
-            header = resolve(root, match[2])
-            if header is not None and project_root(header.parent) == root:
+        tree = include_tree(path.resolve(), lambda member: read(root, member))
+        for target in headers.keys() & tree.keys():
+            header = headers[target]
+            if project_root(header.parent) == root:
                 units[header].add(path)
     return {header: sorted(callers) for header, callers in units.items()}
 
@@ -966,22 +992,50 @@ def definitions_for(headers, root, sparse, extra):
     return definitions
 
 
-def unit_source(path, root, unit, candidate, extra):
-    # Follow the assembler's search order before redirecting this include.
-    found = False
+def unit_source(path, root, unit, candidate, source, extra):
+    path, unit = path.resolve(), unit.resolve()
 
-    def redirect(match):
-        nonlocal found
-        resolved = find_include(root, match[2], extra)
-        if resolved is not None and resolved.resolve() == path.resolve():
-            found = True
-            return match[1] + json.dumps(str(candidate), ensure_ascii=False)
-        return match[0]
+    @cache
+    def resolve(name):
+        return resolve_local_include(root, name, extra)
 
-    source = LITERAL_INCLUDE.sub(redirect, unit.read_text())
-    if not found:
-        raise ValueError(f"{unit}: no direct GAS include of {path}")
-    return source
+    def read(member):
+        text = source if member == path else member.read_text(errors="surrogateescape")
+        return text, literal_includes(text, resolve)
+
+    tree = include_tree(unit, read)
+    if path not in tree:
+        raise ValueError(f"{unit}: no literal GAS include path to {path}")
+
+    parents = defaultdict(set)
+    for member, (_, includes) in tree.items():
+        for child in includes.values():
+            parents[child].add(member)
+    # Give every ancestor a path before rewriting include directives so
+    # cycles through guarded headers retain the original include structure.
+    overlay = {path: candidate}
+    pending = [path]
+    while pending:
+        for parent in sorted(parents[pending.pop()]):
+            if parent not in overlay:
+                overlay[parent] = candidate.with_name(f"include-{len(overlay)}.inc")
+                pending.append(parent)
+
+    def rewrite(member):
+        text, includes = tree[member]
+
+        def redirect(match):
+            replacement = overlay.get(includes.get(match[2]))
+            if replacement is None:
+                return match[0]
+            return match[1] + json.dumps(str(replacement), ensure_ascii=False)
+
+        return LITERAL_INCLUDE.sub(redirect, text)
+
+    for member, replacement in overlay.items():
+        if member != unit:
+            replacement.write_text(rewrite(member), errors="surrogateescape")
+    return rewrite(unit)
 
 
 def assemble(path, root, source, assembler, obj, extra, unit=None):
@@ -989,11 +1043,10 @@ def assemble(path, root, source, assembler, obj, extra, unit=None):
     options += [arg for p in include_dirs(root, extra) for arg in ("-I", p)]
     if unit is not None:
         candidate = obj.parent / f"{obj.parent.name}.inc"
-        candidate.write_text(source)
-        source = unit_source(path, root, unit, candidate, extra)
+        source = unit_source(path, root, unit, candidate, source, extra)
         dependencies = obj.with_suffix(".d")
         options += ["--MD", dependencies]
-    assembled = subprocess.run([assembler, *options, "-o", obj, "-"], input=source.encode(), cwd=root,
+    assembled = subprocess.run([assembler, *options, "-o", obj, "-"], input=source.encode(errors="surrogateescape"), cwd=root,
                                capture_output=True, check=False, timeout=20)
     if assembled.returncode:
         detail = assembled.stderr.decode(errors="replace").strip()
@@ -1173,7 +1226,7 @@ def main():
     parser.add_argument("--cases", action="store_true", help="group equality branches that jump to different targets")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     parser.add_argument("--unit", type=Path, action="append", default=[],
-                        help="verify a header through a GAS source that directly includes it (repeatable)")
+                        help="verify a header through a GAS source that includes it, also via other headers (repeatable)")
     args = parser.parse_intermixed_args()
     if args.workspace and (args.mode != "scan" or args.unit):
         parser.error("--workspace requires scan without --unit")

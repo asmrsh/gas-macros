@@ -174,16 +174,19 @@ demo:
         self.assertGreater(verified["verified_saved"], 0)
         self.assertIn("gas_nop5", self.file.read_text())
 
-    def test_workspace_verifies_headers_in_every_direct_caller(self):
+    def test_workspace_verifies_headers_in_direct_and_nested_callers(self):
         header = self.file
         guard = ".equ DEMO_INC, 1\n"
-        original = SOURCE.replace(guard, guard + ".if ROOT_ONLY != 7\n.error \"wrong unit\"\n.endif\n")
+        original = SOURCE.replace(guard, guard + ".if ROOT_ONLY != 7\n.error \"wrong unit\"\n.endif\n"
+                                                 '.include "wrapper.inc"\n')
         header.write_text(original)
         (self.root / "asmr.toml").write_text('[package]\nname="demo"\n')
         units = [self.root / name for name in ("first.s", "second.s")]
-        source = '.equ ROOT_ONLY, 7\n.include "demo.inc"\n'
-        for unit in units:
-            unit.write_text(source)
+        (self.root / "wrapper.inc").write_text('.ifndef WRAPPER_INC\n.equ WRAPPER_INC, 1\n'
+                                                '.include "demo.inc"\n.endif\n')
+        units[0].write_text('.equ ROOT_ONLY, 7\n.include "demo.inc"\n')
+        source = '.equ ROOT_ONLY, 7\n.include "wrapper.inc"\n'
+        units[1].write_text(source)
         self.file = self.root
 
         flags = ("--workspace", "--verify", "-I", HEADERS)

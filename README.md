@@ -134,8 +134,9 @@ them together. It skips hidden directories and common build or vendor trees.
 Discovery stops at each project root and uses its normal assembly file
 selection, including Git tracking for checkouts.
 With `--verify`, workspace scans verify a candidate header through every tracked
-same-project `.s` file that includes it directly. JSON reports list those units.
-Headers without direct callers in the scan are still checked on their own.
+same-project `.s` file that reaches it through literal `.include` directives.
+JSON reports list those units. Headers with no callers in the scan are checked
+on their own.
 Use `--installed-only` when scanning or applying across projects with different
 dependencies. It considers imports available on each project's include paths or
 listed in its sparse lock. A locked header still needs to pass verification.
@@ -195,7 +196,7 @@ install its exported header.
 
 On ASMR builds with task support, `asmr task macro` is also available from this checkout.
 
-`apply` assembles both versions of each candidate and compares the ELF objects after removing the macro headers' private include-guard symbols. It writes files after every candidate in the invocation passes. Add `gas-macros` as a project dependency and run `asmr sync` before applying. The CLI uses each project's `include` and `.asmr/include` directories. Pass `-I` for additional include paths. To verify one header that needs definitions from its caller, pass `--unit` for each GNU as source that directly includes it. Each listed unit must assemble and read the candidate. Run the project's normal build and tests after editing a public header.
+`apply` assembles both versions of each candidate and compares the ELF objects after removing the macro headers' private include-guard symbols. It writes files after every candidate in the invocation passes. Add `gas-macros` as a project dependency and run `asmr sync` before applying. The CLI uses each project's `include` and `.asmr/include` directories. Pass `-I` for additional include paths. To verify one header that needs definitions from its caller, pass `--unit` for each GNU as source that reaches it through literal `.include` directives. Each listed unit must assemble and read the candidate. Run the project's normal build and tests after editing a public header.
 
 For a project that imports individual macros, the CLI reads `asmr.reuse.lock` and emits includes under `asmr-reuse/gas-macros/`. Verification checks the SHA-256 of each selected macro and its included exports before comparing ELF. Run `asmr sync` if a locked header needs to be restored.
 
