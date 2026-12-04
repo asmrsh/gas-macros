@@ -329,6 +329,56 @@ other: .asciz "with NUL"
         self.assertIn("ELF comparison failed", error)
         self.assertEqual(self.file.read_text(), SOURCE)
 
+    def test_locked_macro_matches_its_exported_constant_default(self):
+        export = "std::std_write"
+        guard = "ASMR_REUSE_" + hashlib.sha256(export.encode()).hexdigest()[:24]
+        header = self.root / ".asmr/include/asmr-reuse/std/std_write.inc"
+        header.parent.mkdir(parents=True)
+        definition = (
+            f".ifndef {guard}\n.equ {guard}, 1\n"
+            ".ifndef LINUX_WRITE\n.equ LINUX_WRITE, 1\n.endif\n"
+            ".macro std_write fd, buf, len\n"
+            "    movq $LINUX_WRITE, %rax\n    movq \\fd, %rdi\n"
+            "    leaq \\buf(%rip), %rsi\n    movq \\len, %rdx\n    syscall\n"
+            ".endm\n.endif\n"
+        )
+        header.write_text(definition)
+        (self.root / "asmr.reuse.lock").write_text(json.dumps({"files": [{
+            "kind": "inc", "name": "std/std_write", "sha256": hashlib.sha256(definition.encode()).hexdigest(),
+        }]}))
+        prefix = '.section .rodata\nmessage: .ascii "test"\n.text\n.equ WRITE_NR, 1\n'
+        block = (
+            "    movq ${number}, %rax\n    movq $2, %rdi\n"
+            "    leaq message(%rip), %rsi\n    movq $4, %rdx\n    syscall\n"
+        )
+        literal = block.format(number=1)
+        alias = block.format(number="WRITE_NR")
+        unrelated = block.format(number=2)
+        self.file.write_text(prefix + literal + alias + unrelated)
+        report = self.cli("apply", "--locked")
+        self.assertEqual(report["files"][0]["rules"], {"std_write": 2})
+        self.assertTrue(report["files"][0]["verified"])
+        self.assertIn("    std_write $2, message, $4\n" * 2 + unrelated, self.file.read_text())
+
+        overridden = prefix + ".equ LINUX_WRITE, 2\n" + literal * 2
+        self.file.write_text(overridden)
+        error = self.cli("apply", "--macro", export, succeeds=False)
+        self.assertIn("ELF comparison failed", error)
+        self.assertEqual(self.file.read_text(), overridden)
+
+        self.file.write_text(prefix + ".equ LINUX_WRITE, 2\n"
+                             + '.include "asmr-reuse/std/std_write.inc"\n'
+                             + block.format(number="LINUX_WRITE") * 2)
+        report = self.cli("apply", "--macro", export)
+        self.assertEqual(report["files"][0]["rules"], {"std_write": 2})
+        self.assertTrue(report["files"][0]["verified"])
+
+        public = prefix + ".globl LINUX_WRITE\n" + literal * 2
+        self.file.write_text(public)
+        error = self.cli("apply", "--macro", export, succeeds=False)
+        self.assertIn("ELF comparison failed", error)
+        self.assertEqual(self.file.read_text(), public)
+
     def test_sparse_rewrite_verifies_locked_transitive_headers(self):
         headers = self.root / ".asmr/include/asmr-reuse/gas-macros"
         headers.mkdir(parents=True)

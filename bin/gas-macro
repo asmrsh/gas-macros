@@ -29,6 +29,7 @@ LENGTH_EQU = re.compile(rf"(\.equ\s+[^,]+,)\s*\.\s*-\s*({SYMBOL}|\\{PARAMETER})"
 INTEGER = r"[+-]?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)"
 CHAR_IMMEDIATE = r"'(?:(?!['\\])[ -~]|\\[tnr\\'])'"
 FIXED_IMMEDIATE = rf"\$(?:{INTEGER}|{CHAR_IMMEDIATE})"
+TEMPLATE_IMMEDIATE = rf"(?:{FIXED_IMMEDIATE}|\${SYMBOL})"
 IMMEDIATE = rf"(?:{INTEGER}|{SYMBOL})"
 REGISTER = r"%[a-z][a-z0-9]*"
 INDEX = rf"{REGISTER}(?:\s*,\s*[1248])?"
@@ -41,6 +42,7 @@ PACKAGE = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
 SPARSE_HEADER = re.compile(rf"{PACKAGE}/{SYMBOL}")
 EXPORT = re.compile(rf"({PACKAGE})::({SYMBOL})")
 SPARSE_PREFIX = "asmr-reuse/"
+GUARDED_EQU = re.compile(rf"\.ifndef ({SYMBOL})\n\.equ \1, ({INTEGER})\n\.endif\n")
 OPEN = re.compile(r"\.(?:if\w*|macro|irp|irpc|rept)(?:\s|$)")
 CLOSE = re.compile(r"\.(?:endif|endm|endr)(?:\s|$)")
 INSTRUCTION = re.compile(r"[a-z][a-z0-9]*(?:\s+[^;#]+)?$")
@@ -122,14 +124,14 @@ def source_files(paths):
             raise ValueError(f"path does not exist: {path}")
 
 
-def whitespace_pattern(text):
+def whitespace_pattern(text, constants):
     pattern = []
     bound = set()
     fixed = {}
     text = text.strip()
     instruction = text[:1].isalpha()
     operand = BRANCH_TARGET if text.split(None, 1)[0] in DIRECT_BRANCHES else (OPERAND if instruction else SYMBOL)
-    immediates = rf"|{FIXED_IMMEDIATE}(?=\s*(?:,|$))" if instruction else ""
+    immediates = rf"|{TEMPLATE_IMMEDIATE}(?=\s*(?:,|$))" if instruction else ""
     pieces = rf'("\\[a-zA-Z_]\w*"|"(?:[^"\\]|\\.)*"|\\[a-zA-Z_]\w*|\\\(\)|\s+|,{immediates})'
     for part in re.split(pieces, text):
         if part == r"\()":
@@ -140,9 +142,10 @@ def whitespace_pattern(text):
             argument = r'"(?:[^"\\]|\\.)*"' if quoted else operand
             pattern.append(rf"(?P<{name}>{argument})" if name not in bound else rf"(?P={name})")
             bound.add(name)
-        elif re.fullmatch(FIXED_IMMEDIATE, part):
+        elif re.fullmatch(TEMPLATE_IMMEDIATE, part) and (
+                (value := constants.get(part[1:], integer(part[1:]))) is not None):
             name = f"__imm{len(fixed)}"
-            fixed[name] = integer(part[1:])
+            fixed[name] = (part[1:], value)
             pattern.append(rf"\$(?P<{name}>{IMMEDIATE}|{CHAR_IMMEDIATE})")
         elif part == ",":
             pattern.append(r"\s*,\s*")
@@ -170,6 +173,31 @@ def integer(text):
         return None
 
 
+def sparse_guard(header):
+    export = header.removeprefix(SPARSE_PREFIX).removesuffix(".inc").replace("/", "::")
+    return "ASMR_REUSE_" + hashlib.sha256(export.encode()).hexdigest()[:24]
+
+
+def sparse_constants(header, source):
+    if not isinstance(header, str) or not header.startswith(SPARSE_PREFIX):
+        return {}
+    guard = sparse_guard(header)
+    prefix = f".ifndef {guard}\n.equ {guard}, 1\n"
+    if not source.startswith(prefix):
+        return {}
+    # The publisher puts literal equate defaults directly after the guard.
+    constants = {}
+    end = len(prefix)
+    while match := GUARDED_EQU.match(source, end):
+        name, literal = match.groups()
+        value = integer(literal)
+        if value is None or name in constants:
+            return {}
+        constants[name] = value
+        end = match.end()
+    return constants
+
+
 def linear_template(lines, start, header):
     declaration = lines[start].split(None, 2)
     if len(declaration) < 2 or declaration[0] != ".macro":
@@ -184,7 +212,8 @@ def linear_template(lines, start, header):
         if (match := PARAM_DECL.fullmatch(parameter)) is None:
             raise ValueError(f"{header}: unsupported template parameter {parameter!r}")
         args.append(match.groups())
-    body = [whitespace_pattern(part) for s in statements for part in split_statements(s.strip())]
+    constants = sparse_constants(header, "\n".join(lines) + "\n")
+    body = [whitespace_pattern(part, constants) for s in statements for part in split_statements(s.strip())]
     captured = {name for pattern, fixed in body for name in pattern.groupindex if name not in fixed}
     if len(args) != len(captured) or {name for name, _ in args} != captured:
         raise ValueError(f"{header}: template arguments must be simple operands or quoted strings")
@@ -650,8 +679,10 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                     break
                 operands = match.groupdict()
                 mismatched = False
-                for key, expected in fixed.items():
+                for key, (original, expected) in fixed.items():
                     operand = operands.pop(key)
+                    if operand == original:
+                        continue
                     actual = integer(operand)
                     if actual is None:
                         aliases.append((operand, expected))
@@ -901,25 +932,45 @@ def absolute_values(path, root, source, extra, unit=None):
 def verify(plan, assembler, objcopy, extra, definitions, unit=None):
     path, root, before, after, _ = plan
     guards = []
+    constants = defaultdict(set)
     for name, source in definitions.items():
         local_header = source.splitlines()
         insert, wrapped = import_position(local_header)
         if wrapped:
             guard = local_header[insert - 2].split()[1]
-            if name.startswith(SPARSE_PREFIX):
-                package, macro = name.removeprefix(SPARSE_PREFIX).removesuffix(".inc").split("/")
-                expected = hashlib.sha256(f"{package}::{macro}".encode()).hexdigest()[:24]
-                if guard != f"ASMR_REUSE_{expected}":
-                    continue
+            if name.startswith(SPARSE_PREFIX) and guard != sparse_guard(name):
+                continue
             guards.append(guard)
+        for symbol, value in sparse_constants(name, source).items():
+            constants[symbol].add(value)
     with tempfile.TemporaryDirectory(prefix="gas-macro-") as temp:
-        objects = []
-        for source in (before, after):
-            obj = Path(temp, "unit.o")
+        objects = [Path(temp, name) for name in ("before.o", "after.o")]
+        for source, obj in zip((before, after), objects):
             assemble(path, root, source, assembler, obj, extra, unit)
-            subprocess.run([objcopy, *(f"--strip-symbol={guard}" for guard in guards), obj], cwd=root, check=True, timeout=20)
-            objects.append(obj.read_bytes())
-        if objects[0] != objects[1]:
+        remove = [list(guards), list(guards)]
+        if constants:
+            # Ignore imported defaults only when absent from the original ELF
+            # and emitted in the new object as local absolute symbols.
+            tables = []
+            for obj in objects:
+                names = defaultdict(list)
+                result = subprocess.check_output(["nm", "-a", "-P", obj], text=True, timeout=20)
+                for line in result.splitlines():
+                    entry = line.split()
+                    if entry and entry[0] in constants:
+                        names[entry[0]].append(entry[1:])
+                tables.append(names)
+            for name, expected in constants.items():
+                entries = tables[1].get(name, [])
+                if name in tables[0] or len(entries) != 1:
+                    continue
+                fields = entries[0]
+                if len(fields) >= 2 and fields[0] == "a" and int(fields[1], 16) in expected:
+                    remove[1].append(name)
+        for obj, symbols in zip(objects, remove):
+            subprocess.run([objcopy, *(f"--strip-symbol={symbol}" for symbol in symbols), obj],
+                           cwd=root, check=True, timeout=20)
+        if objects[0].read_bytes() != objects[1].read_bytes():
             raise ValueError(f"{unit or path}: ELF comparison failed for {path}")
 
 

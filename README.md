@@ -129,6 +129,10 @@ lines. The scanner omits trailing parameters when their captured operands
 equal the declared defaults, and keeps spaces inside string literals significant.
 It matches equivalent x86 conditional jump spellings, such as `je` and
 `jz`, while keeping branch targets and conditions significant.
+Locked templates with literal registry constants also match equal immediates.
+For example, `--macro std::std_write --verify` can match a write sequence
+that loads `$1` or an equivalent local alias instead of `$LINUX_WRITE`.
+ELF verification checks the actual expansion, including any local overrides.
 Use `--strings` to group consecutive `.asciz` declarations such as
 `op_mov: .asciz "mov"`, `reg_rax: .asciz "%rax"`, or `dir_text: .asciz ".text"` into native GAS `.irp`
 lists. Each group uses one consistent label prefix and string prefix. This
