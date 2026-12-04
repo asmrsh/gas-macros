@@ -603,6 +603,17 @@ other: .asciz "with NUL"
         self.assertIn(unrelated, output)
         self.assertEqual(self.cli("scan")["files"], [])
 
+    def test_address_calls_keep_operand_and_call_kind(self):
+        direct = "    leaq data(%rip), %rdi\n    call consume\n"
+        indirect = "    leaq data(%rip), %rdi\n    call *%rax\n"
+        other_register = direct.replace("%rdi", "%rsi")
+        self.file.write_text(".section .rodata\ndata: .byte 0\n.text\n"
+                             + direct * 6 + indirect + other_register + "    ret\n")
+        report = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(report["files"][0]["rules"], {"gas_call_addr": 6})
+        self.assertEqual(self.file.read_text().count("gas_call_addr data, consume"), 6)
+        self.assertIn(indirect + other_register, self.file.read_text())
+
     def test_argument_copies_preserve_order_and_register_count(self):
         sources = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
         groups = (("rsi", "rdi"), ("r12", "r13", "r14"), ("rbx", "r12", "r13", "r14"),

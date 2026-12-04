@@ -59,6 +59,10 @@ entries. It scales the index in place and leaves the element address in
 the index. Pass distinct registers. Both forms set flags with the final
 addition, and the scanner matches their instruction sequences automatically.
 
+`gas-macros/call.inc` provides `gas_call_addr label, callee`. It loads the
+RIP-relative address of `label` into `%rdi` and directly calls `callee`.
+Set any other arguments and satisfy the callee's stack alignment as usual.
+
 `gas-macros/decimal.inc` provides `gas_dec_accumulate %rax, %rcx, %rdi`.
 It multiplies the accumulator by 10, adds an already decoded digit, and
 advances the cursor by one byte. The caller handles digit validation and
