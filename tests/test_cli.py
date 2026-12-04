@@ -228,6 +228,56 @@ other:
         self.assertIn("macro does not match asmr.reuse.lock", error)
         self.assertEqual(self.file.read_text(), original)
 
+    def test_explicit_locked_macro_from_another_package(self):
+        name = "linux_syscall3"
+        spec = "linux::" + name
+        guard = "ASMR_REUSE_" + hashlib.sha256(spec.encode()).hexdigest()[:24]
+        definition = f""".ifndef {guard}
+.equ {guard}, 1
+.macro {name} nr, a1, a2, a3
+    movq \\nr, %rax
+    movq \\a1, %rdi
+    movq \\a2, %rsi
+    movq \\a3, %rdx
+    syscall
+.endm
+.endif
+"""
+        include = f"asmr-reuse/linux/{name}.inc"
+        header = self.root / ".asmr/include" / include
+        header.parent.mkdir(parents=True)
+        header.write_text(definition)
+        lock = self.root / "asmr.reuse.lock"
+        lock_payload = {"versions": {"linux": "0.2.1"}, "files": [{
+            "kind": "inc", "name": f"linux/{name}",
+            "sha256": hashlib.sha256(definition.encode()).hexdigest(),
+        }]}
+        lock.write_text(json.dumps(lock_payload))
+        old = ".text\n.equ CALL_NR, 10\n" + ("    movq $CALL_NR, %rax\n"
+               "    movq %r15, %rdi\n    movq (%rsp), %rsi\n"
+               "    movq $5, %rdx\n    syscall\n") * 3
+        self.file.write_text(old)
+        preview = self.cli("scan", "--macro", spec, "--verify")
+        self.assertEqual(preview["files"][0]["rules"], {name: 3})
+        self.assertEqual(preview["verified_saved"], preview["saved"])
+        self.assertEqual(self.file.read_text(), old)
+
+        self.cli("apply", "--macro", spec)
+        new = self.file.read_text()
+        self.assertIn(f'.include "{include}"', new)
+        self.assertEqual(new.count(f"{name} $CALL_NR, %r15, (%rsp), $5"), 3)
+        self.assertEqual(self.cli("apply", "--macro", spec)["saved"], 0)
+
+        self.file.write_text(old)
+        header.write_text(definition + "# modified locally\n")
+        error = self.cli("apply", "--macro", spec, succeeds=False)
+        self.assertIn("does not match asmr.reuse.lock", error)
+        lock_payload["files"] = []
+        lock.write_text(json.dumps(lock_payload))
+        error = self.cli("apply", "--macro", spec, succeeds=False)
+        self.assertIn("export is not in asmr.reuse.lock", error)
+        self.assertEqual(self.file.read_text(), old)
+
     def test_mmap_template_preserves_the_syscall(self):
         self.file.write_text("""
 .text

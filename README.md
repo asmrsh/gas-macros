@@ -100,4 +100,13 @@ On ASMR builds with task support, `asmr task macro` is also available from this 
 
 For a project that imports individual macros, the CLI reads `asmr.reuse.lock` and emits includes under `asmr-reuse/gas-macros/`. Verification checks the SHA-256 of each selected macro and its included exports before comparing ELF. Run `asmr sync` if a locked header needs to be restored.
 
+Use `--macro PACKAGE::MACRO` to match an already locked linear macro from any
+package. Repeat the option to select several macros. The scanner reads the
+installed export and checks its hash and locked includes before using its GAS
+body as a template. For example, after locking `linux::linux_syscall3`:
+
+```sh
+gas-macro scan src/main.s --macro linux::linux_syscall3 --verify --diff
+```
+
 To teach the CLI a new linear template, put `# gas-macro: match` directly above its GAS `.macro` in `include/gas-macros/`. The CLI matches the macro body itself and requires repeated symbol parameters to agree. A quoted parameter in the macro body matches one quoted GAS string. Constant batches use the `gas_equ` and `gas_enum` rules. Macro definitions, repeat bodies and conditional branches are opaque during scanning, except for a header's outer include guard.

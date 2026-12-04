@@ -21,10 +21,13 @@ IGNORED = {"build", "dist", "target", "vendor", "node_modules", "__pycache__"}
 SYMBOL = r"[A-Za-z_.$][A-Za-z0-9_.$]*"
 INTEGER = r"[+-]?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)"
 IMMEDIATE = rf"(?:{INTEGER}|{SYMBOL})"
-OPERAND = rf"(?:%[a-z][a-z0-9]*|\${INTEGER}|{SYMBOL})"
+REGISTER = r"%[a-z][a-z0-9]*"
+OPERAND = rf"(?:\${IMMEDIATE}|(?:{IMMEDIATE})?\({REGISTER}\)|{REGISTER}|{SYMBOL})"
 EQU = re.compile(rf"\.equ\s+({SYMBOL})\s*,\s*([A-Za-z0-9_ ().+*/<>&|~^-]+)")
 LITERAL_INCLUDE = re.compile(r'^([ \t]*\.include[ \t]+)"([^"\\\r\n]+)"(?=[ \t]*(?:#|$))', re.M)
-SPARSE_MACRO = re.compile(rf"gas-macros/({SYMBOL})")
+PACKAGE = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
+SPARSE_HEADER = re.compile(rf"{PACKAGE}/{SYMBOL}")
+EXPORT = re.compile(rf"({PACKAGE})::({SYMBOL})")
 SPARSE_PREFIX = "asmr-reuse/"
 OPEN = re.compile(r"\.(?:if\w*|macro|irp|irpc|rept)(?:\s|$)")
 CLOSE = re.compile(r"\.(?:endif|endm|endr)(?:\s|$)")
@@ -128,25 +131,43 @@ def integer(text):
         return None
 
 
+def linear_template(lines, start, header):
+    declaration = lines[start].split(None, 2)
+    if len(declaration) < 2 or declaration[0] != ".macro":
+        raise ValueError(f"{header}: expected .macro declaration")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].strip() == ".endm"), len(lines))
+    statements = lines[start + 1:end]
+    args = re.split(r"[,\s]+", declaration[2]) if len(declaration) == 3 else []
+    if end == len(lines) or not statements or any(OPEN.match(s.strip()) or not s.strip() for s in statements):
+        raise ValueError(f"{header}: template must have a linear, nonempty body")
+    body = [whitespace_pattern(s) for s in statements]
+    if set(args) != {name for pattern, fixed in body for name in pattern.groupindex if name not in fixed}:
+        raise ValueError(f"{header}: template arguments must be simple operands or quoted strings")
+    return declaration[1], args, body, header
+
+
 def templates():
     # The comment opts a linear macro into matching against its actual GAS body.
     for path in sorted(LIBRARY.glob("*.inc")):
         lines = path.read_text().splitlines()
         for i, line in enumerate(lines[:-1]):
-            if line.strip() != "# gas-macro: match":
-                continue
-            declaration = lines[i + 1].split(None, 2)
-            if len(declaration) < 2 or declaration[0] != ".macro":
-                raise ValueError(f"{path}:{i + 1}: expected .macro after match comment")
-            end = lines.index(".endm", i + 2)
-            statements = lines[i + 2:end]
-            args = re.split(r"[,\s]+", declaration[2]) if len(declaration) == 3 else []
-            if not statements or any(OPEN.match(s.strip()) or not s.strip() for s in statements):
-                raise ValueError(f"{path}:{i + 1}: template must have a linear, nonempty body")
-            body = [whitespace_pattern(s) for s in statements]
-            if set(args) != {name for pattern, fixed in body for name in pattern.groupindex if name not in fixed}:
-                raise ValueError(f"{path}:{i + 1}: template arguments must be simple operands or quoted strings")
-            yield declaration[1], args, body, path.name
+            if line.strip() == "# gas-macro: match":
+                yield linear_template(lines, i + 1, f"gas-macros/{path.name}")
+
+
+def locked_templates(specs, root, headers, extra):
+    for spec in dict.fromkeys(specs):
+        match = EXPORT.fullmatch(spec)
+        if not match:
+            raise ValueError(f"{spec}: expected package::macro")
+        package, macro = match.groups()
+        header = f"{SPARSE_PREFIX}{package}/{macro}.inc"
+        lines = definitions_for({header}, root, headers, extra)[header].splitlines()
+        declaration = re.compile(rf"^\s*\.macro\s+{re.escape(macro)}(?:\s|$)")
+        starts = [i for i, line in enumerate(lines) if declaration.match(line)]
+        if len(starts) != 1:
+            raise ValueError(f"{spec}: locked export must define one matching GAS macro")
+        yield linear_template(lines, starts[0], header)
 
 
 def import_position(lines):
@@ -287,7 +308,7 @@ def stack_runs(lines, start):
 
 
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False,
-            sparse=None, whole=False):
+            sparse=None, gas_sparse=False, whole=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     visible = list(code_lines(lines, insert, wrapped))
@@ -330,10 +351,10 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                     continue
                 tail = ", ".join(captures[a] for a in args)
                 groups[header].append((i, len(body), f"{name} {tail}".rstrip(), name))
-        groups["branch.inc"].extend((i, length, text, name) for text, length, name in comparisons(visible, i))
-        groups["equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
+        groups["gas-macros/branch.inc"].extend((i, length, text, name) for text, length, name in comparisons(visible, i))
+        groups["gas-macros/equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
         if stack:
-            groups["stack.inc"].extend((i, length, text, name) for length, text, name in stack_runs(visible, i))
+            groups["gas-macros/stack.inc"].extend((i, length, text, name) for length, text, name in stack_runs(visible, i))
 
     def render(edits):
         result = list(lines)
@@ -345,18 +366,21 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
 
     newline = "\r\n" if "\r\n" in src and "\n" not in src.replace("\r\n", "") else "\n"
     selected = []
+    covered = set()
     for header, matches in sorted(groups.items()):
         best = {}
         # Consider each contiguous prefix and choose the largest local token saving.
         for start, size, replacement, rule in matches:
-            include = f"gas-macros/{header}"
+            include = header
             locked = f"{SPARSE_PREFIX}gas-macros/{rule}.inc"
-            if sparse is not None and include not in imported:
+            if gas_sparse and header.startswith("gas-macros/") and header not in imported:
                 if locked in sparse:
                     include = locked
                 elif not whole:
                     continue
             end = start + size
+            if not covered.isdisjoint(range(start, end)):
+                continue
             indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())]
             ending = newline if lines[end - 1].endswith("\n") else ""
             text = indent + replacement + ending
@@ -371,6 +395,8 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                 end = edit.end
         if extra and measure(render(selected + extra)) < measure(render(selected)):
             selected.extend(extra)
+            for edit in extra:
+                covered.update(range(edit.start, edit.end))
     return render(selected), selected
 
 
@@ -386,16 +412,13 @@ def find_include(root, name, extra):
     return None
 
 
-def locked_macros(root):
+def locked_headers(root):
     lock = root / "asmr.reuse.lock"
-    if not lock.is_file():
-        return None
-    record = json.loads(lock.read_text())
-    if "gas-macros" not in record.get("versions", {}):
-        return None
-    return {f'{SPARSE_PREFIX}{f["name"]}.inc': f["sha256"] for f in record.get("files", [])
-            if f.get("kind") == "inc" and SPARSE_MACRO.fullmatch(f.get("name", ""))
-            and isinstance(f.get("sha256"), str)}
+    record = json.loads(lock.read_text()) if lock.is_file() else {}
+    headers = {f'{SPARSE_PREFIX}{f["name"]}.inc': f["sha256"] for f in record.get("files", [])
+               if f.get("kind") == "inc" and SPARSE_HEADER.fullmatch(f.get("name", ""))
+               and isinstance(f.get("sha256"), str)}
+    return headers, "gas-macros" in record.get("versions", {})
 
 
 def definitions_for(headers, root, sparse, extra):
@@ -406,6 +429,8 @@ def definitions_for(headers, root, sparse, extra):
         if header in definitions:
             continue
         if header.startswith(SPARSE_PREFIX):
+            if header not in sparse:
+                raise ValueError(f"{header}: export is not in asmr.reuse.lock")
             path = find_include(root, header, extra)
             if path is None:
                 raise ValueError(f"{header}: run asmr sync to restore the locked macro")
@@ -548,6 +573,8 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--diff", action="store_true")
     parser.add_argument("--verify", action="store_true", help="resolve constants and compare ELF in a read-only scan")
+    parser.add_argument("--macro", metavar="PACKAGE::MACRO", action="append", default=[],
+                        help="use an additional linear GAS macro from asmr.reuse.lock")
     parser.add_argument("--stack", action="store_true", help="group pushes and pops into register-list macros")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     parser.add_argument("--unit", type=Path, action="append", default=[],
@@ -572,11 +599,15 @@ def main():
 
     @cache
     def project_includes(root):
-        sparse = locked_macros(root)
+        sparse, gas_sparse = locked_headers(root)
         lock = root / "asmr.lock"
-        whole = (sparse is not None and lock.is_file() and
+        whole = (gas_sparse and lock.is_file() and
                  re.search(r"(?m)^[ \t]*\[pkg\.gas-macros\][ \t]*(?:#.*)?$", lock.read_text()) is not None)
-        return sparse, whole
+        return sparse, gas_sparse, whole
+
+    @cache
+    def project_rules(root):
+        return rules + tuple(locked_templates(args.macro, root, project_includes(root)[0], extra))
 
     for path in paths:
         try:
@@ -602,8 +633,9 @@ def main():
                 return {}
 
         resolver = resolve if args.verify or args.mode == "apply" else None
-        after, edits = rewrite(before, rules, measure, patterns, path, resolver, args.stack,
-                               *project_includes(root_for_file()))
+        root = root_for_file()
+        after, edits = rewrite(before, project_rules(root), measure, patterns, path, resolver, args.stack,
+                               *project_includes(root))
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))
     verified = set()
