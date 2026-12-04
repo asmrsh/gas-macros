@@ -566,7 +566,7 @@ def branch_cases(lines, start):
         directive = f"gas_je_cases {width}, {macro_argument(value)}, " + ", ".join(cases)
         if len(directive) > 120:
             break
-        if len(cases) >= 6 and len(targets) > 1:
+        if len(cases) >= 4 and len(targets) > 1:
             yield directive, len(cases), "gas_je_cases"
 
 

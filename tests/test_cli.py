@@ -578,6 +578,17 @@ other: .asciz "with NUL"
         self.assertIn("gas_je_cases b, %al, $'x', 1f, $'y', 3f, $'x', 2f\n    movq $9, %rax",
                       self.file.read_text())
 
+    def test_branch_case_pair_uses_the_existing_macro_for_distinct_targets(self):
+        self.file.write_text(
+            '.include "gas-macros/branch-cases.inc"\n.text\n'
+            "    cmpq $4, %rax\n    je 1f\n    cmpq $5, %rax\n    je 2f\n"
+            "1:\n    ret\n2:\n    ret\n"
+        )
+        result, = self.cli("apply", "--cases", "-I", HEADERS, "--net-positive")["files"]
+        self.assertEqual(result["rules"], {"gas_je_cases": 1})
+        self.assertTrue(result["verified"])
+        self.assertIn("    gas_je_cases q, %rax, $4, 1f, $5, 2f\n1:\n", self.file.read_text())
+
     def test_test_branch_preserves_width_operands_and_jump_encoding(self):
         untouched = "    testq %rdi, %rsi\n    jz 1f\n    testq %rdi, %rdi\n    jg 1f\n"
         self.file.write_text(".text\n" + untouched + (
