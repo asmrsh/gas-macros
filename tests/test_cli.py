@@ -596,6 +596,17 @@ other:
         self.assertEqual(candidate["projects"], 2)
         self.assertEqual(candidate["examples"], [f"{first}/shared.s:2", f"{second}/shared.s:2"])
 
+    def test_dec_accumulate_preserves_operand_order(self):
+        step = "    imulq $10, %rax, %rax\n    addq %rcx, %rax\n    incq %rdi\n"
+        other = step.replace("addq %rcx, %rax", "addq %rcx, %rdx")
+        self.file.write_text(".text\n" + step * 4 + other + "    ret\n")
+        report = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(report["files"][0]["rules"], {"gas_dec_accumulate": 4})
+        self.assertEqual(report["verified_saved"], report["saved"])
+        output = self.file.read_text()
+        self.assertEqual(output.count("gas_dec_accumulate %rax, %rcx, %rdi"), 4)
+        self.assertIn(other, output)
+
     def test_mmap_template_preserves_the_syscall(self):
         self.file.write_text("""
 .text

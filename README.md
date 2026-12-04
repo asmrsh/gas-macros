@@ -59,6 +59,11 @@ entries. It scales the index in place and leaves the element address in
 the index. Pass distinct registers. Both forms set flags with the final
 addition, and the scanner matches their instruction sequences automatically.
 
+`gas-macros/decimal.inc` provides `gas_dec_accumulate %rax, %rcx, %rdi`.
+It multiplies the accumulator by 10, adds an already decoded digit, and
+advances the cursor by one byte. The caller handles digit validation and
+overflow. The scanner verifies replacements against the original instructions.
+
 `gas-macros/mmap.inc` provides `gas_mmap_rw length` for a private anonymous
 read/write mapping on Linux x86-64. Pass a byte length such as `$4096` or
 `%rbx`. The operand must be independent of `%rax` and `%rdi`. Check the raw
