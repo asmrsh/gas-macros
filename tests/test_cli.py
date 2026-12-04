@@ -378,6 +378,27 @@ other:
         self.assertNotIn(".include", output)
         self.assertEqual(self.cli("scan", "--strings")["files"], [])
 
+    def test_quad_tables_preserve_relocations_widths_and_sentinels(self):
+        def rows(prefix, width=""):
+            entries = [f"{prefix}_{i}{width}" for i in range(10)]
+            return ("    .quad " + ", ".join(entries[:5]) + "\n"
+                    + "    .quad " + ", ".join(entries[5:]) + (", 0, 0\n" if width else ", 0\n"))
+
+        mixed = "    .quad repeated_symbol_0, 1, repeated_symbol_1, 2, repeated_symbol_2 + 8, 3\n"
+        self.file.write_text(".section .rodata\npointers:\n" + rows("repeated_symbol")
+                             + "widths:\n" + rows("repeated_symbol", ", 16") + "mixed:\n" + mixed)
+        self.assertEqual(self.cli("scan")["files"], [])
+        report = self.cli("apply", "--tables")
+        self.assertEqual(report["files"][0]["rules"], {"irp_quad": 2})
+        self.assertGreater(report["verified_net_saved"], 0)
+        self.assertEqual(report["definition_cost"], 0)
+        output = self.file.read_text()
+        self.assertIn("repeated_symbol_\\name\n    .endr\n    .quad 0\n", output)
+        self.assertIn("repeated_symbol_\\name, 16\n    .endr\n    .quad 0, 0\n", output)
+        self.assertIn(mixed, output)
+        self.assertNotIn(".include", output)
+        self.assertEqual(self.cli("scan", "--tables")["files"], [])
+
     def test_index_address_templates_preserve_registers_and_instructions(self):
         in_place = "    shlq $5, %rax\n    leaq table(%rip), %rdx\n    addq %rax, %rdx\n"
         copied = "    movq %r12, %rax\n" + in_place

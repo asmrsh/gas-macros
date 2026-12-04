@@ -119,6 +119,9 @@ Use `--strings` to group consecutive `.asciz` declarations such as
 `op_mov: .asciz "mov"`, `reg_rax: .asciz "%rax"`, or `dir_text: .asciz ".text"` into native GAS `.irp`
 lists. Each group uses one consistent label prefix and string prefix. This
 rewrite keeps the label names and adds no macro header dependency.
+Use `--tables` to group consecutive `.quad` symbol lists and symbol/integer pairs
+with a shared symbol prefix and a fixed integer value. The native GAS `.irp`
+list keeps entry order and trailing zero sentinels without adding a header.
 The report also gives net savings after reading those definitions. Verified
 net savings count only the definitions needed by verified rewrites.
 The scanner ranks candidate macro includes by measured savings with their

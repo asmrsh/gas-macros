@@ -52,6 +52,7 @@ STACK = re.compile(r"(pushq|popq)\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))")
 ARG_MOVE = re.compile(r"movq\s+%(rdi|rsi|rdx|rcx|r8|r9)\s*,\s*%(r(?:ax|bx|cx|dx|si|di|sp|bp|[89]|1[0-5]))")
 CLEAR_QWORD = re.compile(rf"movq\s+\$0\s*,\s*((?:{IMMEDIATE})?\({REGISTER}\))")
 ASCIZ_LABEL = re.compile(rf'({SYMBOL}):\s*\.asciz\s+"([%.]?)([A-Za-z_][A-Za-z0-9_]*)"')
+QUAD_LIST = re.compile(r"\.quad\s+(.+)")
 ARG_REGISTERS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 RIP = re.compile(rf"{SYMBOL}(?=\(%rip\))")
 GPR_VARIANTS = (
@@ -425,6 +426,48 @@ def string_tables(lines, start):
             yield size, f'{directive}\n{prefix}\\name: .asciz "{string_prefix}\\name"\n.endr', "irp_asciz"
 
 
+def quad_tables(lines, start):
+    if not QUAD_LIST.fullmatch(lines[start] or ""):
+        return
+    for stride in (1, 2):
+        names = []
+        fixed = None
+        for end in range(start, min(start + 16, len(lines))):
+            row = QUAD_LIST.fullmatch(lines[end] or "")
+            if not row:
+                break
+            fields = [field.strip() for field in row[1].split(",")]
+            sentinel = fields[-stride:] == ["0"] * stride
+            if sentinel:
+                fields = fields[:-stride]
+            symbols = fields[::stride]
+            if len(fields) % stride or not symbols or not all(re.fullmatch(SYMBOL, item) for item in symbols):
+                break
+            if stride == 2:
+                if fixed is None:
+                    fixed = fields[1]
+                if not re.fullmatch(INTEGER, fixed) or any(value != fixed for value in fields[1::2]):
+                    break
+            names.extend(symbols)
+            prefix = os.path.commonprefix(names).rpartition("_")[0]
+            if not prefix:
+                break
+            suffixes = [name[len(prefix) + 1:] for name in names]
+            if not all(re.fullmatch(r"\w+", suffix, re.ASCII) for suffix in suffixes):
+                continue
+            directive = ".irp name, " + ", ".join(suffixes)
+            if len(directive) > 108:
+                break
+            if len(names) >= 5:
+                content = f"    .quad {prefix}_\\name"
+                if fixed is not None:
+                    content += f", {fixed}"
+                tail = "\n.quad " + ", ".join(["0"] * stride) if sentinel else ""
+                yield end - start + 1, f"{directive}\n{content}\n.endr{tail}", "irp_quad"
+            if sentinel:
+                break
+
+
 def select_intervals(candidates):
     """Choose the highest total savings among non-overlapping source ranges."""
     ordered = sorted(candidates, key=lambda item: (item[1].end, item[1].start, item[1].rule))
@@ -453,7 +496,8 @@ def select_intervals(candidates):
 
 
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
-            sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False, strings=False):
+            sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False,
+            strings=False, tables=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -505,6 +549,8 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             groups["gas-macros/clear.inc"].extend((i, length, text, name) for length, text, name in clear_qwords(visible, i))
         if strings:
             groups[None].extend((i, length, text, name) for length, text, name in string_tables(visible, i))
+        if tables:
+            groups[None].extend((i, length, text, name) for length, text, name in quad_tables(visible, i))
     if arguments:
         arguments_view = visible.copy()
         for index, (instruction, _, _) in argument_notes.items():
@@ -772,6 +818,7 @@ def main():
     parser.add_argument("--args", action="store_true", help="group sequential SysV argument register copies")
     parser.add_argument("--clear", action="store_true", help="group consecutive qword stores of zero")
     parser.add_argument("--strings", action="store_true", help="group repeated labeled strings with a GAS .irp")
+    parser.add_argument("--tables", action="store_true", help="group repeated symbol tables with a GAS .irp")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     parser.add_argument("--unit", type=Path, action="append", default=[],
                         help="verify a header through a GAS source that directly includes it (repeatable)")
@@ -853,7 +900,8 @@ def main():
         root = root_for_file()
         after, edits = rewrite(before, project_rules(root), measure, patterns, path, resolver, args.stack,
                                args.args, *project_includes(root), vary_registers=args.vary_registers,
-                               projection=lambda header: projection(root, header), clear=args.clear, strings=args.strings)
+                               projection=lambda header: projection(root, header), clear=args.clear,
+                               strings=args.strings, tables=args.tables)
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))
     verified = set()
