@@ -56,6 +56,14 @@ and `%rcx`.
 It emits a comparison and conditional jump for every immediate, in order.
 Use `b`, `w`, `l` or `q` for the operand width.
 
+From 0.1.9, `gas_je_space_tab width, value, target` compares space and tab.
+`gas_je_json_space width, value, target` compares space, tab, LF and CR.
+The scanner recognizes raw branches and `gas_je_any` invocations in exactly
+those orders. `gas_skip_space_tab cursor, value` advances a pointer through
+spaces and tabs in a NUL-terminated string and leaves the first other byte
+zero-extended in a 32-bit register. Use distinct registers for cursor and value.
+All three macros are available as individual ASMR imports.
+
 ```asm
 .include "gas-macros/branch.inc"
     gas_je_any b, %al, .Lspace, $' ', $'\t', $'\n', $'\r'

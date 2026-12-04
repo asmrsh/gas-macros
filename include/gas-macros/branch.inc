@@ -9,4 +9,27 @@
     .endr
 .endm
 
+# Spaces and horizontal tabs in a line-oriented grammar.
+.macro gas_je_space_tab width, value, target
+    gas_je_any \width, \value, \target, $' ', $'\t'
+.endm
+
+# JSON whitespace: space, tab, LF, CR, in that comparison order.
+.macro gas_je_json_space width, value, target
+    gas_je_any \width, \value, \target, $' ', $'\t', $'\n', $'\r'
+.endm
+
+# Advance cursor through spaces and tabs in a NUL-terminated byte string.
+# Leave the first other byte zero-extended in the 32-bit value register.
+.macro gas_skip_space_tab cursor, value
+.Lgas_skip_scan\@:
+    movzbl (\cursor), \value
+    gas_je_space_tab l, \value, .Lgas_skip_advance\@
+    jmp .Lgas_skip_done\@
+.Lgas_skip_advance\@:
+    incq \cursor
+    jmp .Lgas_skip_scan\@
+.Lgas_skip_done\@:
+.endm
+
 .endif

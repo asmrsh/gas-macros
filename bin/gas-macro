@@ -29,7 +29,14 @@ INSTRUCTION = re.compile(r"[a-z][a-z0-9]*(?:\s+[^;#]+)?$")
 COMPARE_IMMEDIATE = re.compile(
     rf"cmp([bwlq])\s+(\$(?:{IMMEDIATE}|'(?:\\.|[^'\\,])'))\s*,\s*(%[a-z][a-z0-9]*)"
 )
-JUMP_EQUAL = re.compile(rf"je\s+({SYMBOL}|[0-9]+[fb])")
+BRANCH_TARGET = rf"(?:{SYMBOL}|[0-9]+[fb])"
+JUMP_EQUAL = re.compile(rf"je\s+({BRANCH_TARGET})")
+BRANCH_CALL = re.compile(rf"gas_je_any\s+([bwlq])\s*,\s*(%[a-z][a-z0-9]*)\s*,\s*({BRANCH_TARGET})\s*,\s*(.+)")
+SPACE_TAB = ("$' '", r"$'\t'")
+WS_BRANCHES = {
+    SPACE_TAB: "gas_je_space_tab",
+    SPACE_TAB + (r"$'\n'", r"$'\r'"): "gas_je_json_space",
+}
 STACK = re.compile(r"(pushq|popq)\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))")
 RIP = re.compile(rf"{SYMBOL}(?=\(%rip\))")
 
@@ -216,7 +223,14 @@ def constants(lines, start):
 
 
 def comparisons(lines, start):
-    first = COMPARE_IMMEDIATE.fullmatch(lines[start] or "")
+    line = lines[start] or ""
+    if match := BRANCH_CALL.fullmatch(line):
+        width, value, target, tail = match.groups()
+        operands = tuple(part.strip() for part in tail.split(","))
+        if macro := WS_BRANCHES.get(operands):
+            yield f"{macro} {width}, {value}, {target}", 1, macro
+        return
+    first = COMPARE_IMMEDIATE.fullmatch(line)
     if not first or start + 1 >= len(lines):
         return
     jump = JUMP_EQUAL.fullmatch(lines[start + 1] or "")
@@ -234,7 +248,10 @@ def comparisons(lines, start):
             break
         operands.append(compare[2])
     if len(operands) > 1:
-        yield f"gas_je_any {width}, {value}, {target}, " + ", ".join(operands), 2 * len(operands)
+        if macro := WS_BRANCHES.get(tuple(operands)):
+            yield f"{macro} {width}, {value}, {target}", 2 * len(operands), macro
+        else:
+            yield f"gas_je_any {width}, {value}, {target}, " + ", ".join(operands), 2 * len(operands), "gas_je_any"
 
 
 def discover(lines, path, found):
@@ -309,7 +326,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                     continue
                 tail = ", ".join(captures[a] for a in args)
                 groups[header].append((i, len(body), f"{name} {tail}".rstrip(), name))
-        groups["branch.inc"].extend((i, length, text, "gas_je_any") for text, length in comparisons(visible, i))
+        groups["branch.inc"].extend((i, length, text, name) for text, length, name in comparisons(visible, i))
         groups["equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
         if stack:
             groups["stack.inc"].extend((i, length, text, name) for length, text, name in stack_runs(visible, i))

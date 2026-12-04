@@ -90,6 +90,28 @@ demo:
         self.assertIn("gas_pop r14, r13, r12, rbx", self.file.read_text())
         self.assertEqual(self.cli("scan", "--stack")["files"], [])
 
+    def test_whitespace_rewrites_preserve_order_and_local_labels(self):
+        self.file.write_text(r"""
+.include "gas-macros/branch.inc"
+.text
+    cmpb $' ', %al
+    je 1f
+    cmpb $'\t', %al
+    je 1f
+    gas_je_any l, %eax, .Ldone, $' ', $'\t', $'\n', $'\r'
+    gas_je_any l, %eax, .Ldone, $' ', $'\t', $'\r', $'\n'
+1:
+.Ldone:
+    ret
+""".lstrip())
+        report = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(report["files"][0]["rules"], {"gas_je_space_tab": 1, "gas_je_json_space": 1})
+        source = self.file.read_text()
+        self.assertIn("gas_je_space_tab b, %al, 1f", source)
+        self.assertIn("gas_je_json_space l, %eax, .Ldone", source)
+        self.assertIn(r"gas_je_any l, %eax, .Ldone, $' ', $'\t', $'\r', $'\n'", source)
+        self.assertEqual(self.cli("scan")["files"], [])
+
     def test_text_templates_preserve_quoted_bytes_and_length(self):
         self.file.write_text(r"""
 .section .rodata
