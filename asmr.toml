@@ -1,6 +1,6 @@
 [package]
 name = "gas-macros"
-version = "0.1.9"
+version = "0.1.10"
 kind = "lib"
 arch = ["x86_64"]
 os = ["linux"]
