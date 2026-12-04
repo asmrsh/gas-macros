@@ -62,6 +62,9 @@ addition, and the scanner matches their instruction sequences automatically.
 `gas-macros/call.inc` provides `gas_call_addr label, callee`. It loads the
 RIP-relative address of `label` into `%rdi` and directly calls `callee`.
 Set any other arguments and satisfy the callee's stack alignment as usual.
+Use `gas_test_cstr suffix, mem_ends_with` when the first string is already in
+`%rdi`. It passes the address of `suffix` in `%rsi`, calls the predicate,
+and tests the 32-bit result. Follow it with `jz` or `jnz` as needed.
 
 `gas-macros/decimal.inc` provides `gas_dec_accumulate %rax, %rcx, %rdi`.
 It multiplies the accumulator by 10, adds an already decoded digit, and

@@ -665,6 +665,17 @@ other: .asciz "with NUL"
         self.assertEqual(self.file.read_text().count("gas_call_addr data, consume"), 6)
         self.assertIn(indirect + other_register, self.file.read_text())
 
+    def test_string_predicates_keep_result_width_and_call_kind(self):
+        predicate = "    leaq suffix(%rip), %rsi\n    call mem_ends_with\n    testl %eax, %eax\n"
+        indirect = predicate.replace("call mem_ends_with", "call *%rax")
+        full_width = predicate.replace("testl %eax, %eax", "testq %rax, %rax")
+        self.file.write_text(".section .rodata\nsuffix: .asciz \".s\"\n.text\n"
+                             + predicate * 5 + indirect + full_width + "    ret\n")
+        report = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(report["files"][0]["rules"], {"gas_test_cstr": 5})
+        self.assertEqual(self.file.read_text().count("gas_test_cstr suffix, mem_ends_with"), 5)
+        self.assertIn(indirect + full_width, self.file.read_text())
+
     def test_argument_copies_preserve_order_and_register_count(self):
         sources = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
         groups = (("rsi", "rdi"), ("r12", "r13", "r14"), ("rbx", "r12", "r13", "r14"),
