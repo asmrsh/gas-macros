@@ -284,6 +284,13 @@ Add `--cross-project` to a discovery scan covering several projects to show
 only patterns shared by two or more directories with their own `asmr.toml`.
 The report prioritizes patterns by project count and shows distinct projects
 in its examples.
+
+The development version exposes the generated-code macros through
+`gas-macros/compiler.inc` and `gas-macros/cfi.inc`. The first provides
+`gas_rust_section` and `gas_rust_size` for ELF function declarations. The second
+provides `gas_cfi_push`, `gas_cfi_pop`, `gas_cfi_save` and `gas_cfi_offsets`
+for call-frame information. The CLI embeds these same definitions when
+rewriting standalone generated files.
 Use `--min-instructions 2` to include pairs, or raise the minimum up to five.
 Add `--vary-targets` to group local branch targets such as `.Ldone` and `1f`.
 Within one pattern, repeated targets share a placeholder and distinct targets

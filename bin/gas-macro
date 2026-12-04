@@ -59,41 +59,9 @@ RUST_SECTION = re.compile(rf'\.section\s+(\.text(?:\.unlikely)?)\.({PARAMETER}),
 RUST_ALIGN = re.compile(r"\.p2align\s+(\d+)")
 RUST_TYPE = re.compile(rf"\.type\s+({PARAMETER}),\s*@function")
 RUST_SIZE = re.compile(rf"\.size\s+({PARAMETER}),\s*(\.L\w+)-\1")
-RUST_SECTION_MACRO = r""".macro gas_rust_section symbol, align=4, section=.text
-    .section \section\().\symbol,"ax",@progbits
-    .ifnc \align,none
-        .p2align \align
-    .endif
-    .type \symbol,@function
-.endm
-"""
-RUST_SIZE_MACRO = r""".macro gas_rust_size symbol, end
-    .size \symbol, \end-\symbol
-.endm
-"""
 CFI_CFA_OFFSET = re.compile(r"\.cfi_def_cfa_offset\s+(0|[1-9][0-9]*)")
 CFI_REGISTER_OFFSET = re.compile(rf"\.cfi_offset\s+({REGISTER}),\s*({INTEGER})")
 CFI_STACK_MOVE = re.compile(r"(push|pop)q\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))")
-CFI_SAVE_MACRO = r""".macro gas_cfi_save reg=%rbp, cfa=16
-    .cfi_def_cfa_offset \cfa
-    .cfi_offset \reg, -\cfa
-.endm
-"""
-CFI_OFFSETS_MACRO = r""".macro gas_cfi_offsets offsets:vararg
-    .irp offset, \offsets
-        .cfi_offset \offset
-    .endr
-.endm
-"""
-CFI_STACK_MACRO = r""".macro gas_cfi_{op} cfa:req, regs:vararg
-    .set .Lgas_cfa\@, \cfa
-    .irp reg, \regs
-        {op}q %\reg
-        .cfi_def_cfa_offset .Lgas_cfa\@
-        .set .Lgas_cfa\@, .Lgas_cfa\@{step:+}
-    .endr
-.endm
-"""
 GUARDED_EQU = re.compile(rf"\.ifndef ({SYMBOL})\n\.equ \1, ({INTEGER})\n\.endif\n")
 OPEN = re.compile(r"\.(?:if\w*|macro|irp|irpc|rept)(?:\s|$)")
 CLOSE = re.compile(r"\.(?:endif|endm|endr)(?:\s|$)")
@@ -390,6 +358,14 @@ def templates():
 def matching_declarations(lines, macro):
     declaration = re.compile(rf"^\s*\.macro\s+{re.escape(macro)}(?:\s|$)")
     return [i for i, line in enumerate(lines) if declaration.match(line)]
+
+
+@cache
+def compiler_macro(header, name):
+    lines = (LIBRARY / header).read_text().splitlines(keepends=True)
+    start, = matching_declarations(lines, name)
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == ".endm")
+    return "".join(lines[start:end + 1])
 
 
 def macro_argument(operand):
@@ -945,7 +921,8 @@ def group_rust_declarations(lines, visible, insert, newline, measure):
         elif size := RUST_SIZE.fullmatch(current):
             sizes[i] = (i + 1, f"    gas_rust_size {size[1]}, {size[2]}{newline}")
     return group_local_macros(lines, insert, newline, measure, "rust_declarations", (
-        ("gas_rust_section", RUST_SECTION_MACRO, sections), ("gas_rust_size", RUST_SIZE_MACRO, sizes),
+        ("gas_rust_section", compiler_macro("compiler.inc", "gas_rust_section"), sections),
+        ("gas_rust_size", compiler_macro("compiler.inc", "gas_rust_size"), sizes),
     ))
 
 
@@ -971,7 +948,8 @@ def group_cfi_runs(lines, visible, insert, newline, measure):
         if not rows:
             i += 1
     return group_local_macros(lines, insert, newline, measure, "cfi_runs", (
-        ("gas_cfi_save", CFI_SAVE_MACRO, saves), ("gas_cfi_offsets", CFI_OFFSETS_MACRO, offsets),
+        ("gas_cfi_save", compiler_macro("cfi.inc", "gas_cfi_save"), saves),
+        ("gas_cfi_offsets", compiler_macro("cfi.inc", "gas_cfi_offsets"), offsets),
     ))
 
 
@@ -1001,8 +979,8 @@ def group_cfi_stack(lines, visible, insert, newline, measure):
         if len(registers) > 1:
             edits[start] = (i, f"    gas_cfi_{operation} {offset}, {', '.join(registers)}{newline}")
     return group_local_macros(lines, insert, newline, measure, "cfi_stack", (
-        (f"gas_cfi_{op}", CFI_STACK_MACRO.format(op=op, step=step), edits)
-        for op, (step, edits) in moves.items()
+        (f"gas_cfi_{op}", compiler_macro("cfi.inc", f"gas_cfi_{op}"), edits)
+        for op, (_, edits) in moves.items()
     ))
 
 
