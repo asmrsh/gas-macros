@@ -1225,6 +1225,21 @@ def verify_asff(sources, root, unit, extra, asff):
             raise ValueError(f"{unit}: ASFF rejected the replacement\n{detail}")
 
 
+def keep_verified_groups(verified_by_unit, verified, failures):
+    # If a jointly verified view loses any member, its proof no longer applies.
+    neighbors = defaultdict(set)
+    for group in verified_by_unit.values():
+        paths = {plan[0] for plan in group}
+        for path in paths:
+            neighbors[path].update(paths - {path})
+    pending = list(neighbors.keys() - verified)
+    for failed in pending:
+        for path in sorted(neighbors[failed] & verified):
+            verified.remove(path)
+            failures[str(path)] = f"{path}: shares an assembly unit with rejected rewrite {failed}"
+            pending.append(path)
+
+
 def write_file(path, before, after):
     mode = path.stat().st_mode
     temp_path = None
@@ -1307,6 +1322,7 @@ def main():
     parser.add_argument("--verify", action="store_true", help="resolve constants and compare ELF in a read-only scan")
     parser.add_argument("--api-check", action="store_true", help="also compare the generated asmr api contracts")
     parser.add_argument("--asff-check", action="store_true", help="also run ASFF on the proposed assembly units")
+    parser.add_argument("--skip-failed", action="store_true", help="apply independent rewrites that pass verification")
     parser.add_argument("--macro", metavar="PACKAGE::MACRO", action="append", default=[],
                         help="use an additional GAS macro template from asmr.reuse.lock")
     parser.add_argument("--locked", action="store_true", help="discover macro templates in installed locked exports")
@@ -1326,6 +1342,9 @@ def main():
     callers.add_argument("--callers", action="store_true",
                          help="verify input headers through their tracked assembly callers")
     args = parser.parse_intermixed_args()
+    if args.skip_failed and args.mode != "apply":
+        parser.error("--skip-failed requires apply")
+    strict = args.mode == "apply" and not args.skip_failed
     if args.workspace and args.unit:
         parser.error("--workspace cannot be combined with --unit")
     workspace_apply = args.workspace and args.mode == "apply"
@@ -1369,7 +1388,7 @@ def main():
     failures = {}
     extra = [p.resolve() for p in args.includes]
     caller_units = {}
-    if (args.workspace and args.verify) or args.callers or (args.asff_check and not args.unit):
+    if (args.workspace and args.verify) or args.callers or ((args.asff_check or args.skip_failed) and not args.unit):
         unit_paths = paths
         if not args.workspace:
             projects = {project_root(path.parent) for path in paths if path.suffix == ".inc"}
@@ -1446,7 +1465,7 @@ def main():
                 return {name: value for name, value in values[0].items()
                         if all(table.get(name) == value for table in values[1:])}
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                if args.mode == "apply":
+                if strict:
                     raise
                 failures[str(path)] = str(error)
                 return {}
@@ -1461,7 +1480,14 @@ def main():
                                        if args.installed_only else None, preserve_comments=args.comments,
                                        vary_targets=args.vary_targets, min_instructions=args.min_instructions or 3,
                                        unmatched=args.unmatched, only_rules=args.only_rule)
-        if before != after:
+        if before != after and not (args.skip_failed and str(path) in failures):
+            if args.skip_failed and args.net_positive:
+                try:
+                    for header in {edit.header for edit in edits if edit.header is not None}:
+                        definition_group(root, header)
+                except (OSError, ValueError) as error:
+                    failures[str(path)] = str(error)
+                    continue
             plans.append((path, root, before, after, edits))
             if args.net_positive:
                 renderers[path] = render
@@ -1478,10 +1504,10 @@ def main():
             used = definitions_for({e.header for e in edits if e.header is not None},
                                    root, project_includes(root)[0], extra)
         except (OSError, ValueError) as error:
-            if args.mode == "apply":
+            if strict:
                 raise
             complete_definitions = False
-            if args.verify:
+            if args.verify or args.skip_failed:
                 failures[str(path)] = str(error)
             continue
         used_definitions = {(header, source) for header, source in used.items()}
@@ -1495,7 +1521,7 @@ def main():
                 if asmr is not None:
                     verify_api(plan, asmr)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                if args.mode == "apply":
+                if strict:
                     raise
                 failures[str(path)] = str(error)
             else:
@@ -1515,12 +1541,18 @@ def main():
             if asff is not None:
                 verify_asff(after, group[0][1], unit, extra, asff)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            if args.mode == "apply":
+            if strict:
                 raise
             for path in before:
                 verified.discard(path)
                 failures[str(path)] = str(error)
+    if args.skip_failed:
+        keep_verified_groups(verified_by_unit, verified, failures)
+        plans = [plan for plan in plans if plan[0] in verified]
     verified_definitions = {item for path in verified for item in per_file_definitions[path]}
+    if args.skip_failed:
+        definitions = {key: definitions[key] for key in verified_definitions}
+        complete_definitions = True
     if args.mode == "apply":
         if args.net_positive and plans and sum(measure(before) - measure(after) for _, _, before, after, _ in plans) <= sum(definitions.values()):
             raise ValueError("macro definition costs changed during selection")

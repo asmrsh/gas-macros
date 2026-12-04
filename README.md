@@ -151,6 +151,10 @@ The JSON report lists skipped edits under `skipped_modified`.
 Add `--asff-check` to lint the proposed assembly units before writing.
 Set `ASMR_ASFF` to select the checker used by the project. A checker failure
 aborts apply before any source files are written.
+Pass `--skip-failed` with apply to keep independently verified replacements
+when another candidate fails. Rewrites that share assembly units with a
+failed joint verification are kept out of the batch. The report lists the
+rejections and counts only applied edits.
 Pass `--only-rule NAME` to limit a scan or apply to a rule shown in the report.
 Repeat it to select several rules. Optional rules still use their feature flags,
 for example `--strings --only-rule irp_asciz`.

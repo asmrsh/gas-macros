@@ -90,6 +90,35 @@ esac
             self.assertIn("ASFF fixture rejected this unit", self.cli("apply", *flags, succeeds=False))
         self.assertEqual(first.read_text(), SOURCE)
         self.assertEqual(second.read_text(), SOURCE)
+        with patch.dict(os.environ, ASMR_ASFF=str(checker)):
+            report = self.cli("apply", *flags, "--skip-failed")
+        self.assertEqual([row["path"] for row in report["files"]], [str(first)])
+        self.assertIn(str(second), report["verification_errors"])
+        self.assertIn("gas_nop5", first.read_text())
+        self.assertEqual(second.read_text(), SOURCE)
+
+    def test_skip_failed_preserves_edits_sharing_another_assembly_unit(self):
+        self.file.unlink()
+        (self.root / "asmr.toml").write_text('[package]\nname="demo"\n')
+        a, b = (self.root / name for name in ("a.inc", "b.inc"))
+        snippet = "    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n" * 4
+        a.write_text(snippet)
+        b.write_text(snippet)
+        (self.root / "joined.s").write_text('.text\n.include "a.inc"\n.include "b.inc"\n')
+        (self.root / "rejected.s").write_text('.text\n.include "a.inc"\n')
+        unrelated = self.root / "independent.s"
+        unrelated.write_text(".text\n" + snippet)
+        checker = self.root / "asff"
+        checker.write_text('#!/bin/sh\ncase "$3" in */rejected.s) exit 1 ;; esac\n')
+        checker.chmod(0o755)
+        self.file = self.root
+        flags = ("--workspace", "--asff-check", "--skip-failed", "--only-rule", "gas_nop5", "-I", HEADERS)
+        with patch.dict(os.environ, ASMR_ASFF=str(checker)):
+            result = self.cli("apply", *flags)
+        self.assertEqual([row["path"] for row in result["files"]], [str(unrelated)])
+        self.assertIn("shares an assembly unit", result["verification_errors"][str(b)])
+        self.assertEqual(a.read_text(), snippet)
+        self.assertEqual(b.read_text(), snippet)
 
     def test_scan_apply_and_idempotence(self):
         report = self.cli("scan", "--diff")
