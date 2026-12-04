@@ -81,19 +81,21 @@ class MacroCLI(unittest.TestCase):
         }]})
         lock.write_text(original_lock)
         original = ('.include "gas-macros/nop.inc"\n.text\n'
-                    + "    .byte 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00\n" * 12)
+                    + "    .byte 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00\n" * 4)
         self.file.write_text(original)
         self.assertEqual(self.cli("scan", "--only-rule", "gas_nop8", "--installed-only")["files"], [])
         report = self.cli("scan", "--suggest-imports", "--verify", "--diff", "--net-positive",
                           "--only-rule", "gas_nop8")
         candidate, = report["files"]
         self.assertFalse(candidate["verified"])
-        self.assertEqual(candidate["rules"], {"gas_nop8": 12})
+        self.assertEqual(candidate["rules"], {"gas_nop8": 4})
+        self.assertIsNone(report["definition_cost"])
+        self.assertIsNone(report["net_saved"])
         self.assertEqual(candidate["required_imports"], ["gas-macros::gas_nop8"])
         self.assertIn('+.include "asmr-reuse/gas-macros/gas_nop8.inc"', candidate["diff"])
         self.assertEqual(report["suggested_imports"], {str(self.root): ["gas-macros::gas_nop8"]})
         self.assertEqual(report["suggested_import_stats"], {str(self.root): {"gas-macros::gas_nop8": {
-            "files": 1, "matches": 12, "source_saved": candidate["saved"],
+            "files": 1, "matches": 4, "source_saved": candidate["saved"],
         }}})
         self.assertIn("requires scan", self.cli("apply", "--suggest-imports", succeeds=False))
         self.assertEqual(self.file.read_text(), original)

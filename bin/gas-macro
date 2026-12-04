@@ -925,9 +925,13 @@ def positive_net_plans(plans, renderers, read_definitions, measure):
     # Amortize identical definition closures across the whole input batch.
     groups = defaultdict(lambda: defaultdict(list))
     costs = {}
+    pending_imports = defaultdict(list)
     for path, root, _, _, edits in plans:
         for edit in edits:
-            used = read_definitions(root, edit.header, bool(edit.required_export)) if edit.header is not None else {}
+            if edit.required_export:
+                pending_imports[path].append(edit)
+                continue
+            used = read_definitions(root, edit.header) if edit.header is not None else {}
             key = frozenset(used.items())
             groups[key][path].append(edit)
             for item in key - costs.keys():
@@ -952,6 +956,9 @@ def positive_net_plans(plans, renderers, read_definitions, measure):
         for path, edits in groups.pop(best_key).items():
             selected[path].extend(edits)
 
+    # A bundled template is not the sparse definition that would be imported.
+    for path, edits in pending_imports.items():
+        selected[path].extend(edits)
     return [(path, root, before, renderers[path](selected[path]), selected[path])
             for path, root, before, _, _ in plans if selected[path]]
 
@@ -1058,7 +1065,7 @@ def locked_source(root, header, sparse, extra):
     return data.decode()
 
 
-def definitions_for(headers, root, sparse, extra, *, bundled=()):
+def definitions_for(headers, root, sparse, extra):
     definitions = {}
     pending = list(headers)
     while pending:
@@ -1070,8 +1077,7 @@ def definitions_for(headers, root, sparse, extra, *, bundled=()):
             pending.extend(m[2] for m in LITERAL_INCLUDE.finditer(source)
                            if m[2].startswith(SPARSE_PREFIX))
         else:
-            path = None if header in bundled else find_include(root, header, extra)
-            path = path or LIBRARY / Path(header).name
+            path = find_include(root, header, extra) or LIBRARY / Path(header).name
             source = path.read_text()
         definitions[header] = source
     return definitions
@@ -1362,7 +1368,8 @@ def main():
     parser.add_argument("--source-only", action="store_true",
                         help="limit workspace rewrites to each project's src/ and include/")
     parser.add_argument("--encoding", help="measure with a tiktoken encoding (default: UTF-8 bytes)")
-    parser.add_argument("--net-positive", action="store_true", help="keep only edits that pay for their macro definitions")
+    parser.add_argument("--net-positive", action="store_true",
+                        help="keep edits that pay for their definitions, with pending imports listed for review")
     parser.add_argument("--only-rule", metavar="NAME", action="append", default=[],
                         help="limit rewrites to named rules from the scan report (repeatable)")
     parser.add_argument("--discover", type=int, default=0, metavar="N", help="show up to N recurring instruction templates")
@@ -1506,9 +1513,8 @@ def main():
         return find_include(root, header, extra) is not None
 
     @cache
-    def definition_group(root, header, bundled=False):
-        return definitions_for({header}, root, project_includes(root)[0], extra,
-                               bundled={header} if bundled else ())
+    def definition_group(root, header):
+        return definitions_for({header}, root, project_includes(root)[0], extra)
 
     for path in paths:
         if path in dirty:
@@ -1566,10 +1572,11 @@ def main():
     complete_definitions = True
     for plan in plans:
         path, root, before, after, edits = plan
-        bundled = {edit.header for edit in edits if edit.required_export}
+        pending_import = any(edit.required_export for edit in edits)
+        complete_definitions = complete_definitions and not pending_import
         try:
-            used = definitions_for({e.header for e in edits if e.header is not None},
-                                   root, project_includes(root)[0], extra, bundled=bundled)
+            headers = {edit.header for edit in edits if edit.header is not None and not edit.required_export}
+            used = definitions_for(headers, root, project_includes(root)[0], extra)
         except (OSError, ValueError) as error:
             if strict:
                 raise
@@ -1580,7 +1587,7 @@ def main():
         used_definitions = {(header, source) for header, source in used.items()}
         for key in used_definitions - definitions.keys():
             definitions[key] = measure(key[1])
-        if bundled:
+        if pending_import:
             continue
         if args.verify or args.mode == "apply":
             affected_units = [unit or path for unit in caller_units.get(path, units)]
@@ -1674,7 +1681,8 @@ def main():
     verified_cost = sum(definitions[key] for key in verified_definitions)
     report = {"mode": args.mode, "unit": args.encoding or "bytes", "files_scanned": len(paths) - len(skipped),
               "skipped": skipped, "saved": saved, "files": results,
-              "definition_cost": definition_cost, "net_saved": saved - definition_cost if complete_definitions else None,
+              "definition_cost": definition_cost if complete_definitions else None,
+              "net_saved": saved - definition_cost if complete_definitions else None,
               "verified_saved": verified_saved, "verified_definition_cost": verified_cost,
               "verified_net_saved": verified_saved - verified_cost,
               "verification_errors": failures,
@@ -1707,6 +1715,8 @@ def main():
             print(f'After reading their macro definitions once: {report["net_saved"]:+d} {report["unit"]} saved')
         for failure in failures.values():
             print(failure, file=sys.stderr)
+        if import_stats:
+            print("Resolve the suggested sparse definitions to measure their net savings.")
         for project, exports in import_stats.items():
             print(f'{project}: review imports with asmr reuse plan --brief {" ".join(sorted(exports))}')
         for item in report["discovered"]:

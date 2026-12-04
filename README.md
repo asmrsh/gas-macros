@@ -144,6 +144,9 @@ Use `scan` for read-only suggestions. `--discover` reports repeated instruction 
 With `--suggest-imports --json`, `suggested_import_stats` counts selected matches
 and changed files for each missing export. It estimates source savings including
 the sparse include line, before accounting for the macro definition and verification.
+With `--net-positive`, missing exports stay visible for review. The totals
+`definition_cost` and `net_saved` are `null` while a candidate needs a sparse
+definition that is unavailable locally.
 Use `scan --workspace DIRECTORY` to find projects by `asmr.toml` and scan
 them together. It skips hidden directories and common build or vendor trees.
 Discovery stops at each project root and uses its normal assembly file
