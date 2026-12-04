@@ -606,6 +606,22 @@ other: .asciz "with NUL"
         self.assertTrue(result["verified"])
         self.assertIn("    gas_je_cases q, %rax, $4, 1f, $5, 2f\n1:\n", self.file.read_text())
 
+    def test_compare_inequality_preserves_operand_width_and_condition(self):
+        self.file.write_text(
+            '.include "gas-macros/compare-branch.inc"\n.text\n'
+            "    cmpq $4, %rax\n    jnz .Lmismatch\n"
+            "    cmpb $5, (%rdi,%rsi,2)\n    jne .Lmismatch\n"
+            "    cmpq $6, %rax\n    je .Lsame\n"
+            ".Lsame:\n    ret\n.Lmismatch:\n    ret\n"
+        )
+        result, = self.cli("apply", "-I", HEADERS, "--only-rule", "gas_raxne")["files"]
+        self.assertEqual(result["rules"], {"gas_raxne": 1})
+        self.assertTrue(result["verified"])
+        rewritten = self.file.read_text()
+        self.assertIn("gas_raxne 4, .Lmismatch", rewritten)
+        self.assertIn("    cmpb $5, (%rdi,%rsi,2)\n    jne .Lmismatch\n", rewritten)
+        self.assertIn("    cmpq $6, %rax\n    je .Lsame\n", rewritten)
+
     def test_test_branch_preserves_width_operands_and_jump_encoding(self):
         untouched = "    testq %rdi, %rsi\n    jz 1f\n    testq %rdi, %rdi\n    jg 1f\n"
         self.file.write_text(".text\n" + untouched + (

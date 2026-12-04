@@ -95,6 +95,9 @@ Use `b`, `w`, `l` or `q` for the operand width.
 `gas_je_cases b, %al, $'h', .Lhelp, $'v', .Lversion` for ordered tests
 with individual targets and a fallthrough. Pass `--cases` for verified
 rewrites of two or more tests with different targets.
+`gas-macros/compare-branch.inc` provides
+`gas_raxne 4, .Lmismatch` to compare `%rax` against an immediate and
+branch on inequality. The comparison and its flags are preserved.
 
 From 0.1.9, `gas_je_space_tab width, value, target` compares space and tab.
 `gas_je_json_space width, value, target` compares space, tab, LF and CR.
