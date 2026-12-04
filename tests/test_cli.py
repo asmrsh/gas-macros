@@ -96,6 +96,25 @@ demo:
         self.assertGreater(result["verified_saved"], 0)
         self.assertIn('.set DEMO_INC, 1\n.include "gas-macros/elf.inc"', self.file.read_text())
 
+    def test_header_verification_uses_its_assembly_units(self):
+        guard = ".equ DEMO_INC, 1\n"
+        self.file.write_text(SOURCE.replace(guard, guard + ".if ROOT_ONLY != 7\n.error \"wrong unit\"\n.endif\n"))
+        units = [self.root / name for name in ("first.s", "second.s")]
+        for unit in units:
+            unit.write_text('.equ ROOT_ONLY, 7\n.include "demo.inc" # use the shared header\n')
+        standalone = self.cli("scan", "--verify", "-I", HEADERS)
+        self.assertEqual(standalone["verified_saved"], 0)
+        verified = self.cli("apply", "-I", HEADERS, "--unit", units[0], "--unit", units[1])
+        self.assertGreater(verified["verified_saved"], 0)
+        self.assertIn("gas_nop5", self.file.read_text())
+
+    def test_header_verification_rejects_inactive_include(self):
+        unit = self.root / "inactive.s"
+        unit.write_text('.if 0\n.include "demo.inc"\n.endif\n')
+        error = self.cli("apply", "-I", HEADERS, "--unit", unit, succeeds=False)
+        self.assertIn("GAS did not read", error)
+        self.assertEqual(self.file.read_text(), SOURCE)
+
     def test_whitespace_rewrites_preserve_order_and_local_labels(self):
         self.file.write_text(r"""
 .include "gas-macros/branch.inc"

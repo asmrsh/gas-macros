@@ -23,6 +23,7 @@ IMMEDIATE = rf"(?:{INTEGER}|{SYMBOL})"
 OPERAND = rf"(?:%[a-z][a-z0-9]*|\${INTEGER}|{SYMBOL})"
 EQU = re.compile(rf"\.equ\s+({SYMBOL})\s*,\s*([A-Za-z0-9_ ().+*/<>&|~^-]+)")
 INCLUDE = re.compile(r'\s*\.include\s+"(gas-macros/[^"]+)"')
+LITERAL_INCLUDE = re.compile(r'^([ \t]*\.include[ \t]+)"([^"\\\r\n]+)"(?=[ \t]*(?:#|$))', re.M)
 OPEN = re.compile(r"\.(?:if\w*|macro|irp|irpc|rept)(?:\s|$)")
 CLOSE = re.compile(r"\.(?:endif|endm|endr)(?:\s|$)")
 INSTRUCTION = re.compile(r"[a-z][a-z0-9]*(?:\s+[^;#]+)?$")
@@ -363,20 +364,53 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
     return render(selected), selected
 
 
-def assemble(path, root, source, assembler, obj, extra):
-    options = ["--64", "--fatal-warnings", "-I", root / "include", "-I", root / ".asmr/include"]
-    options += [arg for p in extra for arg in ("-I", p)]
+def include_dirs(root, extra):
+    return (root / "include", root / ".asmr/include", *extra)
+
+
+def unit_source(path, root, unit, candidate, extra):
+    # Follow the assembler's search order before redirecting this include.
+    found = False
+
+    def redirect(match):
+        nonlocal found
+        for directory in (root, *include_dirs(root, extra)):
+            resolved = directory / match[2]
+            if resolved.is_file():
+                if resolved.resolve() == path.resolve():
+                    found = True
+                    return match[1] + json.dumps(str(candidate), ensure_ascii=False)
+                break
+        return match[0]
+
+    source = LITERAL_INCLUDE.sub(redirect, unit.read_text())
+    if not found:
+        raise ValueError(f"{unit}: no direct GAS include of {path}")
+    return source
+
+
+def assemble(path, root, source, assembler, obj, extra, unit=None):
+    options = ["--64", "--fatal-warnings"]
+    options += [arg for p in include_dirs(root, extra) for arg in ("-I", p)]
+    if unit is not None:
+        candidate = obj.parent / f"{obj.parent.name}.inc"
+        candidate.write_text(source)
+        source = unit_source(path, root, unit, candidate, extra)
+        dependencies = obj.with_suffix(".d")
+        options += ["--MD", dependencies]
     assembled = subprocess.run([assembler, *options, "-o", obj, "-"], input=source.encode(), cwd=root,
                                capture_output=True, check=False, timeout=20)
     if assembled.returncode:
         detail = assembled.stderr.decode(errors="replace").strip()
-        raise ValueError(f"{path}: assembler failed\n{detail}")
+        raise ValueError(f"{unit or path}: assembler failed\n{detail}")
+    if unit is not None and b"/" + os.fsencode(candidate.name) not in dependencies.read_bytes():
+        raise ValueError(f"{unit}: GAS did not read {path}")
 
 
-def absolute_values(path, root, source, extra):
+def absolute_values(path, root, source, extra, unit=None):
     with tempfile.TemporaryDirectory(prefix="gas-macro-symbols-") as temp:
         obj = Path(temp, "unit.o")
-        assemble(path, root, source, "as", obj, extra)
+        assemble(path, root, source, "as", obj, extra, unit)
         result = subprocess.check_output(["nm", "-P", "--defined-only", obj], text=True, timeout=20)
     values = {}
     for line in result.splitlines():
@@ -386,7 +420,7 @@ def absolute_values(path, root, source, extra):
     return values
 
 
-def verify(plan, assembler, objcopy, extra):
+def verify(plan, assembler, objcopy, extra, unit=None):
     path, root, before, after, edits = plan
     guards = []
     for header in sorted({e.header for e in edits}):
@@ -398,11 +432,11 @@ def verify(plan, assembler, objcopy, extra):
         objects = []
         for source in (before, after):
             obj = Path(temp, "unit.o")
-            assemble(path, root, source, assembler, obj, extra)
+            assemble(path, root, source, assembler, obj, extra, unit)
             subprocess.run([objcopy, *(f"--strip-symbol={guard}" for guard in guards), obj], cwd=root, check=True, timeout=20)
             objects.append(obj.read_bytes())
         if objects[0] != objects[1]:
-            raise ValueError(f"{path}: ELF comparison failed")
+            raise ValueError(f"{unit or path}: ELF comparison failed for {path}")
 
 
 def write_file(path, before, after):
@@ -460,6 +494,8 @@ def main():
     parser.add_argument("--verify", action="store_true", help="resolve constants and compare ELF in a read-only scan")
     parser.add_argument("--stack", action="store_true", help="group pushes and pops into register-list macros")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
+    parser.add_argument("--unit", type=Path, action="append", default=[],
+                        help="verify a header through a GAS source that directly includes it (repeatable)")
     args = parser.parse_intermixed_args()
     measure = lambda s: len(s.encode())
     if args.encoding:
@@ -468,6 +504,9 @@ def main():
         measure = lambda s: len(enc.encode_ordinary(s))
     paths = sorted({p.absolute() for p in source_files(args.paths)
                     if p.is_file() and not p.is_symlink() and p.suffix in SUFFIXES})
+    if args.unit and (len(paths) != 1 or paths[0].suffix != ".inc" or not (args.verify or args.mode == "apply")):
+        parser.error("--unit requires one .inc input and --verify or apply")
+    units = [unit.resolve() for unit in args.unit] or [None]
     rules = tuple(templates())
     patterns = defaultdict(list) if args.discover > 0 else None
     plans = []
@@ -488,7 +527,9 @@ def main():
         @cache
         def resolve():
             try:
-                return absolute_values(path, root_for_file(), before, extra)
+                values = [absolute_values(path, root_for_file(), before, extra, unit) for unit in units]
+                return {name: value for name, value in values[0].items()
+                        if all(table.get(name) == value for table in values[1:])}
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 if args.mode == "apply":
                     raise
@@ -503,7 +544,8 @@ def main():
     if args.verify or args.mode == "apply":
         for plan in plans:
             try:
-                verify(plan, "as", "objcopy", extra)
+                for unit in units:
+                    verify(plan, "as", "objcopy", extra, unit)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 if args.mode == "apply":
                     raise
