@@ -78,6 +78,30 @@ class MacroCLI(unittest.TestCase):
         self.assertIn(f"    callq *{private}@GOTPCREL(%rip)\n", rewritten)
         self.assertEqual(self.cli("scan", "--rust-call-aliases")["files"], [])
 
+    def test_rust_declarations_preserve_alignment_section_kind_and_size(self):
+        target = "_RNvNtCs20BMoXMH99Z_6blake35sse4117compress_in_place"
+        source = []
+        for i, (section, alignment) in enumerate(((".text", "4"), (".text.unlikely", ""),
+                                                   (".text", "3"), (".text", "4"))):
+            name = f"{target}_{i}"
+            source.append(f'.section {section}.{name},"ax",@progbits\n')
+            if alignment:
+                source.append(f"    .p2align {alignment}\n")
+            source.append(f"    .type {name},@function\n{name}:\n    nop\n    ret\n"
+                          f".Lend{i}:\n    .size {name}, .Lend{i}-{name}\n")
+        other = f'.section .text.{target}_object,"ax",@progbits\n.type {target}_object,@object\n'
+        self.file.write_text("".join(source) + other)
+        result, = self.cli("apply", "--rust-declarations", "--net-positive")["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["rules"], {"rust_declarations": 1})
+        rewritten = self.file.read_text()
+        self.assertIn(f"gas_rust_section {target}_0\n", rewritten)
+        self.assertIn(f"gas_rust_section {target}_1, none, .text.unlikely\n", rewritten)
+        self.assertIn(f"gas_rust_section {target}_2, 3\n", rewritten)
+        self.assertIn(f"gas_rust_size {target}_3, .Lend3\n", rewritten)
+        self.assertIn(other, rewritten)
+        self.assertEqual(self.cli("scan", "--rust-declarations")["files"], [])
+
     def test_group_globals_preserves_comdat_and_named_relocations(self):
         header = r'''.macro .gas_comdat symbol
     .section .text.\symbol,"axG",@progbits,\symbol,comdat

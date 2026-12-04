@@ -52,6 +52,22 @@ RUST_SYMBOL = r"_R[A-Za-z0-9_]+"
 RUST_CALL = re.compile(rf"(?P<opcode>(?:call|jmp)q?[ \t]+)(?P<target>{RUST_SYMBOL})")
 RUST_LABEL = re.compile(rf"({RUST_SYMBOL}):")
 PUBLIC_SYMBOLS = re.compile(r"\.(?:global|globl|weak|weakref|symver)[ \t]+(.+)")
+RUST_SECTION = re.compile(rf'\.section\s+(\.text(?:\.unlikely)?)\.({RUST_SYMBOL}),\s*"ax",\s*@progbits')
+RUST_ALIGN = re.compile(r"\.p2align\s+(\d+)")
+RUST_TYPE = re.compile(rf"\.type\s+({RUST_SYMBOL}),\s*@function")
+RUST_SIZE = re.compile(rf"\.size\s+({RUST_SYMBOL}),\s*(\.L\w+)-\1")
+RUST_SECTION_MACRO = r""".macro gas_rust_section symbol, align=4, section=.text
+    .section \section\().\symbol,"ax",@progbits
+    .ifnc \align,none
+        .p2align \align
+    .endif
+    .type \symbol,@function
+.endm
+"""
+RUST_SIZE_MACRO = r""".macro gas_rust_size symbol, end
+    .size \symbol, \end-\symbol
+.endm
+"""
 GUARDED_EQU = re.compile(rf"\.ifndef ({SYMBOL})\n\.equ \1, ({INTEGER})\n\.endif\n")
 OPEN = re.compile(r"\.(?:if\w*|macro|irp|irpc|rept)(?:\s|$)")
 CLOSE = re.compile(r"\.(?:endif|endm|endr)(?:\s|$)")
@@ -788,6 +804,54 @@ def group_rust_calls(lines, visible, insert, newline, measure):
     return Edit(start, end, body, None, "rust_call_aliases")
 
 
+def group_rust_declarations(lines, visible, insert, newline, measure):
+    source = "".join(lines)
+    sections, sizes = {}, {}
+    for i in range(insert, len(lines)):
+        current = visible[i] or ""
+        if section := RUST_SECTION.fullmatch(current):
+            end = i + 1
+            if end >= len(lines):
+                continue
+            align = RUST_ALIGN.fullmatch(visible[end] or "")
+            end += bool(align)
+            if end >= len(lines):
+                continue
+            kind = RUST_TYPE.fullmatch(visible[end] or "")
+            if kind and kind[1] == section[2]:
+                alignment = align[1] if align else "none"
+                options = f", {alignment}" if alignment != "4" else ""
+                if section[1] != ".text":
+                    options = f", {alignment}, {section[1]}"
+                sections[i] = (end + 1, f"    gas_rust_section {section[2]}{options}{newline}")
+        elif size := RUST_SIZE.fullmatch(current):
+            sizes[i] = (i + 1, f"    gas_rust_size {size[1]}, {size[2]}{newline}")
+    definitions, cleanups, changes = [], [], {}
+    for name, macro, edits in (("gas_rust_section", RUST_SECTION_MACRO, sections),
+                               ("gas_rust_size", RUST_SIZE_MACRO, sizes)):
+        if not edits or name in source:
+            continue
+        definition = macro.replace("\n", newline) + newline
+        cleanup = f".purgem {name}{newline}"
+        before = "".join("".join(lines[start:end]) for start, (end, _) in edits.items())
+        after = definition + "".join(text for _, text in edits.values()) + cleanup
+        if measure(after) < measure(before):
+            definitions.append(definition)
+            cleanups.append(cleanup)
+            changes.update(edits)
+    if not changes:
+        return None
+    end = max(last for last, _ in changes.values())
+    result = definitions.copy()
+    cursor = insert
+    for start, (last, text) in sorted(changes.items()):
+        result.extend(lines[cursor:start])
+        result.append(text)
+        cursor = last
+    result.extend(cleanups)
+    return Edit(insert, end, "".join(result), None, "rust_declarations")
+
+
 def select_intervals(candidates):
     """Choose the highest total savings among non-overlapping source ranges."""
     ordered = sorted(candidates, key=lambda item: (item[1].end, item[1].start, item[1].rule))
@@ -844,7 +908,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             strings=False, tables=False, cases=False, local_header=None, installed_header=None, preserve_comments=False,
             vary_targets=False, min_instructions=3, unmatched=False, only_rules=(), suggest_imports=False,
             globals_list=False, vary_immediates=False, context_includes=None, include_groups=(),
-            rust_call_aliases=False):
+            rust_call_aliases=False, rust_declarations=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -989,6 +1053,11 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                 candidates[None].append((saving, edit))
     if rust_call_aliases and (not only_rules or "rust_call_aliases" in only_rules):
         if edit := group_rust_calls(lines, visible, insert, newline, measure):
+            saving = measure("".join(lines[edit.start:edit.end])) - measure(edit.text)
+            if saving > 0:
+                candidates[None].append((saving, edit))
+    if rust_declarations and (not only_rules or "rust_declarations" in only_rules):
+        if edit := group_rust_declarations(lines, visible, insert, newline, measure):
             saving = measure("".join(lines[edit.start:edit.end])) - measure(edit.text)
             if saving > 0:
                 candidates[None].append((saving, edit))
@@ -1630,6 +1699,8 @@ def main():
     parser.add_argument("--globals", action="store_true", help="group ELF function exports into GAS .globl lists")
     parser.add_argument("--rust-call-aliases", action="store_true",
                         help="shorten repeated direct calls to local Rust symbols with GAS aliases")
+    parser.add_argument("--rust-declarations", action="store_true",
+                        help="group repeated Rust function section, type and size declarations with GAS macros")
     parser.add_argument("--cases", action="store_true", help="group equality branches that jump to different targets")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     callers = parser.add_mutually_exclusive_group()
@@ -1816,7 +1887,8 @@ def main():
                                        unmatched=args.unmatched, only_rules=args.only_rule, suggest_imports=args.suggest_imports,
                                        globals_list=args.globals, vary_immediates=args.vary_immediates,
                                        context_includes=context_headers[root], include_groups=include_groups(root),
-                                       rust_call_aliases=args.rust_call_aliases)
+                                       rust_call_aliases=args.rust_call_aliases,
+                                       rust_declarations=args.rust_declarations)
         if before != after and not (args.skip_failed and str(path) in failures):
             if args.skip_failed and args.net_positive:
                 try:
