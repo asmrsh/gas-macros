@@ -320,6 +320,22 @@ other: .asciz "with NUL"
         self.assertIn("gas_je_cases b, %al, $'x', 1f, $'y', 3f, $'x', 2f\n    movq $9, %rax",
                       self.file.read_text())
 
+    def test_test_branch_preserves_width_operands_and_jump_encoding(self):
+        untouched = "    testq %rdi, %rsi\n    jz 1f\n    testq %rdi, %rdi\n    jl 1f\n"
+        self.file.write_text(".text\n" + untouched + (
+            "    testb %dil, %dil\n    je    1f\n"
+            "    testl %ecx, %ecx\n    jne   1f\n"
+            "    testq %rax, %rax\n    js    1f\n"
+        ) * 12 + "1:\n    ret\n")
+        report = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(report["files"][0]["rules"], {f"gas_test_{j}": 12 for j in ("jnz", "js", "jz")})
+        self.assertTrue(report["files"][0]["verified"])
+        source = self.file.read_text()
+        self.assertIn(untouched, source)
+        self.assertIn("    gas_test_jz b, %dil, 1f\n"
+                      "    gas_test_jnz l, %ecx, 1f\n"
+                      "    gas_test_js q, %rax, 1f\n", source)
+
     def test_branch_templates_keep_memory_operands_and_order(self):
         self.file.write_text(r"""
 .include "gas-macros/branch.inc"

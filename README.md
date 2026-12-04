@@ -95,6 +95,11 @@ In 0.1.10, `gas_space_tab_branch width, value, space, other` branches to `space`
 for a space and to `other` for any value besides space or tab. A tab falls through.
 The scanner recognizes equivalent character and numeric immediates in this sequence.
 
+`gas-macros/test-branch.inc` provides `gas_test_jz`, `gas_test_jnz` and
+`gas_test_js` for a register test followed by a conditional jump. Each takes
+the width (`b`, `w`, `l` or `q`), register and target. The scanner matches
+the exact test and jump pair, including equivalent `je` and `jne` spellings.
+
 ```asm
 .include "gas-macros/branch.inc"
     gas_je_any b, %al, .Lspace, $' ', $'\t', $'\n', $'\r'
