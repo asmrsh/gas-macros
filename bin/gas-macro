@@ -141,8 +141,10 @@ GPR_VARIANTS = (
     ("rdi", "edi", "di", "dil"), ("rsi", "esi", "si", "sil"),
     *((f"r{i}", f"r{i}d", f"r{i}w", f"r{i}b") for i in range(8, 16)),
 )
-GPR_ALIAS = {name: (aliases[0], width) for aliases in GPR_VARIANTS
-             for name, width in zip(aliases, ("64", "32", "16", "8", "high8"))}
+REGISTER_ALIAS = {name: (aliases[0], width) for aliases in GPR_VARIANTS
+                  for name, width in zip(aliases, ("64", "32", "16", "8", "high8"))}
+REGISTER_ALIAS.update({f"{prefix}mm{i}": (f"v{i}", width) for i in range(32)
+                       for prefix, width in (("x", "128"), ("y", "256"), ("z", "512"))})
 REGISTER_TOKEN = re.compile(r"%([a-z][a-z0-9]*)\b")
 COMMENT_ANNOTATION = re.compile(r"\b(?:asff|asmr(?:-[\w-]+)?|gas-macro|markref)\s*:|\bnoqa\b", re.I)
 
@@ -627,12 +629,13 @@ def discover(lines, path, found, vary_registers, vary_targets, vary_immediates, 
         immediates = {}
 
         def register_slot(match):
-            alias = GPR_ALIAS.get(match[1])
+            alias = REGISTER_ALIAS.get(match[1])
             if alias is None:
                 return match[0]
             family, width = alias
             slot = registers.setdefault(family, len(registers) + 1)
-            return f"%<r{slot}:{width}>"
+            kind = "v" if family.startswith("v") else "r"
+            return f"%<{kind}{slot}:{width}>"
 
         def immediate_slot(match):
             literal = match[1]

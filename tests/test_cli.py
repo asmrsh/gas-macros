@@ -1580,6 +1580,21 @@ other: .asciz "with NUL"
         ])
         self.assertEqual(self.file.read_text(), before)
 
+    def test_discover_vector_register_aliases_and_widths(self):
+        self.file.write_text(".text\n" + "".join(
+            f"{i}:\n    vpxor %ymm{a}, %ymm{b}, %ymm{a}\n"
+            f"    vextracti128 $1, %ymm{a}, %xmm{lane}\n"
+            f"    vmovdqa %xmm{a}, %xmm{b}\n"
+            for i, (a, b, lane) in enumerate(((1, 2, 1), (5, 9, 5), (9, 11, 9), (2, 7, 8)), 1)
+        ))
+        (candidate,) = self.cli("scan", "--discover", "5", "--vary-registers")["discovered"]
+        self.assertEqual(candidate["matches"], 3)
+        self.assertEqual(candidate["pattern"], [
+            "vpxor %<v1:256>, %<v2:256>, %<v1:256>",
+            "vextracti128 $1, %<v1:256>, %<v1:128>",
+            "vmovdqa %<v1:128>, %<v2:128>",
+        ])
+
     def test_discover_cross_project_ignores_repetition_within_one_package(self):
         shared = ".text\n    xorq %rax, %rax\n    addq %rdx, %rax\n    ret\n"
         local = ".text\n    incq %rdi\n    xorq %rax, %rax\n    ret\n"

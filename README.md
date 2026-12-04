@@ -256,6 +256,8 @@ Add `--net-positive` to skip groups that would cost more than they save.
 Identical definition sets are counted once across the input files.
 Definitions already included above a replacement add no cost.
 Use `--encoding o200k_base` to make selection token-based.
+Discovery with `--vary-registers` preserves SIMD widths and recognizes
+XMM, YMM and ZMM aliases of the same register.
 Use `--local` to match project macro templates defined in the source or in
 project headers it already includes, including nested headers. The scanner
 keeps calls between the definition and a top-level `.purgem` in the source,
