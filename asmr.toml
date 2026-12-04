@@ -13,5 +13,8 @@ description = "GNU assembler macros for x86-64 ELF declarations, constants, stri
 
 [dependencies]
 
+[reuse]
+macro_fingerprints = true
+
 [tasks]
 macro = "./bin/gas-macro"
