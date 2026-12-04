@@ -361,6 +361,36 @@ other:
         self.assertIn("macro does not match asmr.reuse.lock", error)
         self.assertEqual(self.file.read_text(), original)
 
+    def test_discover_with_register_families(self):
+        before = """.text
+    xorl %eax, %eax
+    addq %rax, %rsi
+    movb %ah, (%rsp)
+1:
+    xorl %ebx, %ebx
+    addq %rbx, %rdi
+    movb %bh, (%rsp)
+2:
+    xorl %ecx, %ecx
+    addq %rcx, %r8
+    movb %ch, (%rsp)
+3:
+    xorl %edx, %edx
+    addq %rbx, %r9
+    movb %dh, (%rsp)
+"""
+        self.file.write_text(before)
+        self.assertEqual(self.cli("scan", "--discover", "5")["discovered"], [])
+        report = self.cli("scan", "--discover", "5", "--vary-registers")
+        (candidate,) = report["discovered"]
+        self.assertEqual(candidate["matches"], 3)
+        self.assertEqual(candidate["pattern"], [
+            "xorl %<r1:32>, %<r1:32>",
+            "addq %<r1:64>, %<r2:64>",
+            "movb %<r1:high8>, (%rsp)",
+        ])
+        self.assertEqual(self.file.read_text(), before)
+
     def test_mmap_template_preserves_the_syscall(self):
         self.file.write_text("""
 .text
