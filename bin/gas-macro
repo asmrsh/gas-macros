@@ -76,6 +76,9 @@ CLEAR_QWORD = re.compile(rf"movq\s+\$0\s*,\s*((?:{IMMEDIATE})?\({REGISTER}\))")
 ASCIZ_LABEL = re.compile(rf'({SYMBOL}):\s*\.asciz\s+"([%.]?)([A-Za-z_][A-Za-z0-9_]*)"')
 QUAD_LIST = re.compile(r"\.quad\s+(.+)")
 GLOBAL = re.compile(rf"\.glob(?:a)?l\s+({SYMBOL})")
+FUNCTION_SECTION = re.compile(rf'\.section\s+\.text\.({SYMBOL})\s*,\s*"ax"\s*,\s*@progbits')
+FUNCTION_TYPE = re.compile(rf"\.type\s+({SYMBOL})\s*,\s*@function")
+POWER_ALIGNMENT = re.compile(r"\.p2align\s+[0-9]+")
 ELF64_HEADER = Struct("<16sHHIQQQIHHHHHH")
 ELF64_SECTION = Struct("<IIQQQQIIQQ")
 ELF64_SYMBOL = Struct("<IBBHQQ")
@@ -699,9 +702,17 @@ def group_globals(lines, visible, newline):
     declarations = {}
     for i in range(1, len(lines) - 1):
         match = GLOBAL.fullmatch(visible[i] or "")
-        if match and (name := match[1]):
-            if visible[i - 1] == f".gas_comdat {name}" and lines[i + 1].startswith(f"{name}:"):
-                declarations[i] = name
+        if not match:
+            continue
+        name = match[1]
+        preceding = visible[i - 1] or ""
+        if preceding == f".gas_comdat {name}" and lines[i + 1].startswith(f"{name}:"):
+            declarations[i] = name
+        elif (i + 3 < len(lines) and (section := FUNCTION_SECTION.fullmatch(preceding))
+              and section[1] == name and POWER_ALIGNMENT.fullmatch(visible[i + 1] or "")
+              and (function := FUNCTION_TYPE.fullmatch(visible[i + 2] or "")) and function[1] == name
+              and lines[i + 3].startswith(f"{name}:")):
+            declarations[i] = name
     if len(declarations) < 2 or len(set(declarations.values())) != len(declarations):
         return None
     first, last = min(declarations) - 1, max(declarations) + 1
@@ -1515,7 +1526,7 @@ def main():
     parser.add_argument("--clear", action="store_true", help="group consecutive qword stores of zero")
     parser.add_argument("--strings", action="store_true", help="group repeated labeled strings with a GAS .irp")
     parser.add_argument("--tables", action="store_true", help="group repeated symbol tables with a GAS .irp")
-    parser.add_argument("--globals", action="store_true", help="group COMDAT exports into GAS .globl lists")
+    parser.add_argument("--globals", action="store_true", help="group ELF function exports into GAS .globl lists")
     parser.add_argument("--cases", action="store_true", help="group equality branches that jump to different targets")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     callers = parser.add_mutually_exclusive_group()

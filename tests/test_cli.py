@@ -84,6 +84,31 @@ class MacroCLI(unittest.TestCase):
         self.assertEqual(layout(objects[0]), layout(objects[1]))
         self.assertNotEqual(layout(objects[1]), layout(objects[2]))
 
+    def test_group_globals_preserves_compiler_function_sections(self):
+        def function(name, alignment):
+            return (
+                f'.section .text.{name},"ax",@progbits\n'
+                f"    .globl {name}\n    .p2align {alignment}\n    .type {name},@function\n"
+                f"{name}: # asmr-api: in: none | clobber: none | ret: void\n"
+                f"    ret\n    .size {name},.-{name}\n"
+            )
+
+        data = '.data\n.globl item\n.type item,@object\nitem:\n.long 0\n'
+        original = function("first", 4) + function("second", 3) + data
+        self.file.write_text(original)
+        result, = self.cli("apply", "--globals", "--only-rule", "globl_list")["files"]
+        self.assertEqual(result["rules"], {"globl_list": 1})
+        self.assertTrue(result["verified"])
+        rewritten = self.file.read_text()
+        self.assertIn(".globl first, second\n", rewritten)
+        self.assertTrue(rewritten.endswith(data))
+        objects = []
+        for i, source in enumerate((original, rewritten)):
+            obj = self.root / f"compiler-{i}.o"
+            subprocess.run(["as", "-o", obj, "-"], input=source, text=True, check=True)
+            objects.append(obj.read_bytes())
+        self.assertEqual(*objects)
+
     def test_only_rule_limits_verified_replacements(self):
         unfiltered = self.cli("scan", "--verify", "-I", HEADERS)
         self.assertIn("gas_nop8", unfiltered["files"][0]["rules"])
