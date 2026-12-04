@@ -637,6 +637,34 @@ other: .asciz "with NUL"
             + ".macro exit_ok\n" + exit_ok + ".endm\n    exit_ok\n" + illegal,
         )
 
+    def test_local_macros_follow_nested_includes_and_purge_boundaries(self):
+        block = "    movq $28, %rax\n    movq %rax, %rdi\n    syscall\n"
+        headers = self.root / "include"
+        headers.mkdir()
+        (headers / "outer.inc").write_text('.include "inner.inc"\n')
+        (headers / "inner.inc").write_text(".macro local_call\n" + block + ".endm\n")
+        self.file.write_text(".text\n" + block + '.include "outer.inc"\n'
+                             + block + ".purgem local_call\n" + block)
+        report = self.cli("apply", "--local", "--net-positive")
+        self.assertEqual(report["files"][0]["rules"], {"local_call": 1})
+        self.assertGreater(report["verified_net_saved"], 0)
+        self.assertEqual(self.file.read_text(), ".text\n" + block + '.include "outer.inc"\n'
+                         + "    local_call\n.purgem local_call\n" + block)
+
+    def test_templates_omit_only_trailing_defaults(self):
+        self.file.write_text(
+            ".macro push_pair first=%rax, second=%rdi\n    pushq \\first\n    pushq \\second\n.endm\n"
+            ".text\n"
+            "    pushq %rax\n    pushq %rdi\n"
+            "    pushq %rsi\n    pushq %rdi\n"
+            "    pushq %rax\n    pushq %rdx\n"
+        )
+        report = self.cli("apply", "--local", "--net-positive")
+        self.assertEqual(report["files"][0]["rules"], {"push_pair": 3})
+        self.assertTrue(self.file.read_text().endswith(
+            ".text\n    push_pair\n    push_pair %rsi\n    push_pair %rax, %rdx\n"
+        ))
+
     def test_discover_with_register_families(self):
         before = """.text
     xorl %eax, %eax

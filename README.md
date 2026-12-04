@@ -121,8 +121,8 @@ Run the CLI from this checkout with Python 3, Git and GNU binutils. It scans GNU
 
 Use `scan` for read-only suggestions. `--discover` reports repeated instruction sequences and sample locations for future macros. `--json` reports per-file savings, the cost of reading the referenced macro definitions once, and verification results when requested.
 Linear templates can match `label: .ascii "..."` on one line or on separate
-lines. The scanner passes supported required and defaulted parameters
-explicitly, and keeps spaces inside string literals significant.
+lines. The scanner omits trailing parameters when their captured operands
+equal the declared defaults, and keeps spaces inside string literals significant.
 Use `--strings` to group consecutive `.asciz` declarations such as
 `op_mov: .asciz "mov"`, `reg_rax: .asciz "%rax"`, or `dir_text: .asciz ".text"` into native GAS `.irp`
 lists. Each group uses one consistent label prefix and string prefix. This
@@ -135,10 +135,11 @@ net savings count only the definitions needed by verified rewrites.
 Add `--net-positive` to skip groups that would cost more than they save.
 Identical definition sets are counted once across the input files.
 Use `--encoding o200k_base` to make selection token-based.
-Use `--local` to match linear project macros defined in the source or
-in headers it already includes directly. The scanner checks definition
-order, skips ambiguous and purged names, and verifies the resulting ELF.
-It does not add another include for these calls.
+Use `--local` to match linear project macros defined in the source or in
+project headers it already includes, including nested headers. The scanner
+keeps calls between the definition and a top-level `.purgem` in the source,
+skips ambiguous names, and verifies the resulting ELF. It does not add
+another include for these calls.
 The scanner ranks candidate macro includes by measured savings with their
 import cost and chooses non-overlapping substitutions within each group.
 Add `--vary-registers` to find sequences that use different general-purpose

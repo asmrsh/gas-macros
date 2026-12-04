@@ -21,7 +21,7 @@ SUFFIXES = {".s", ".inc"}
 IGNORED = {"build", "dist", "target", "vendor", "node_modules", "__pycache__"}
 SYMBOL = r"[A-Za-z_.$][A-Za-z0-9_.$]*"
 PARAMETER = r"[A-Za-z_][A-Za-z0-9_]*"
-PARAM_DECL = re.compile(rf"({PARAMETER})(?::req|=[.$%A-Za-z0-9_+-]*)?")
+PARAM_DECL = re.compile(rf"({PARAMETER})(?::req|=([.$%A-Za-z0-9_+-]*))?")
 PARAM_USE = re.compile(rf'\\({PARAMETER})|"\\({PARAMETER})"')
 INLINE_LABEL = re.compile(rf"((?:{SYMBOL}|[0-9]+|\\{PARAMETER}):)[ \t]*(\S.*)")
 LENGTH_EQU = re.compile(rf"(\.equ\s+[^,]+,)\s*\.\s*-\s*({SYMBOL}|\\{PARAMETER})")
@@ -173,10 +173,10 @@ def linear_template(lines, start, header):
     for parameter in parameters:
         if (match := PARAM_DECL.fullmatch(parameter)) is None:
             raise ValueError(f"{header}: unsupported template parameter {parameter!r}")
-        args.append(match[1])
+        args.append(match.groups())
     body = [whitespace_pattern(part) for s in statements for part in split_statements(s.strip())]
     captured = {name for pattern, fixed in body for name in pattern.groupindex if name not in fixed}
-    if len(args) != len(captured) or set(args) != captured:
+    if len(args) != len(captured) or {name for name, _ in args} != captured:
         raise ValueError(f"{header}: template arguments must be simple operands or quoted strings")
     return declaration[1], args, body, header
 
@@ -243,10 +243,17 @@ def discover_locked_templates(root, headers, extra, excluded):
                 continue
 
 
-def local_templates(imports, excluded):
+def local_templates(lines, path, read_header, excluded):
     declarations = defaultdict(list)
     disabled = set(excluded)
-    for origin, source, first_use, in_source in imports:
+    purges = defaultdict(list)
+    visited = set()
+    pending = [(path, lines, None)]
+    while pending:
+        origin, source, first_use = pending.pop()
+        if (origin, first_use) in visited:
+            continue
+        visited.add((origin, first_use))
         insert, wrapped = import_position(source)
         depth = 0
         for i, line in enumerate(source):
@@ -254,12 +261,19 @@ def local_templates(imports, excluded):
             if wrapped and i in {insert - 2, insert - 1}:
                 continue
             if match := re.match(r"\.purgem\s+([^\s#]+)", clean):
-                disabled.add(match[1])
+                if depth or first_use is not None:
+                    disabled.add(match[1])
+                else:
+                    purges[match[1]].append(i)
             if match := re.match(r"\.macro\s+([^\s]+)", clean):
                 # Conditional or nested definitions cannot be assumed visible.
                 limit = next((end for end in range(i + 1, len(source))
                               if source[end].strip() == ".endm"), len(source))
-                declarations[match[1]].append((depth, source, i, limit + 1 if in_source else first_use, origin))
+                start = limit + 1 if first_use is None else first_use
+                declarations[match[1]].append((depth, source, i, start, origin))
+            if depth == 0 and (include := LITERAL_INCLUDE.fullmatch(clean)):
+                if (header := read_header(include[2])) is not None:
+                    pending.append((*header, i + 1 if first_use is None else first_use))
             if OPEN.match(clean):
                 depth += 1
             elif CLOSE.match(clean):
@@ -274,7 +288,8 @@ def local_templates(imports, excluded):
             rule = linear_template(source, start, origin)
         except ValueError:
             continue
-        yield first_use, (*rule[:3], None)
+        end = next((line for line in purges[name] if line >= first_use), len(lines))
+        yield first_use, end, (*rule[:3], None)
 
 
 def import_position(lines):
@@ -563,12 +578,8 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             available.update(projection(header))
     local = []
     if local_header is not None:
-        inputs = [(str(path), [line.rstrip("\r\n") for line in lines], 0, True)]
-        for index, line in enumerate(visible):
-            if line and (match := LITERAL_INCLUDE.fullmatch(line)):
-                if (source := local_header(match[2])) is not None:
-                    inputs.append((match[2], source, index + 1, False))
-        local = sorted(local_templates(inputs, {rule[0] for rule in rules}), key=lambda item: item[0])
+        local = sorted(local_templates(src.splitlines(), path, local_header, {rule[0] for rule in rules}),
+                       key=lambda item: item[0])
     # Linear templates match statements. Edits still claim complete source lines.
     statements = []
     offsets = [0]
@@ -577,18 +588,18 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         offsets.append(len(statements))
     line_at = {offset: i for i, offset in enumerate(offsets)}
     groups = defaultdict(list)
-    active = list(rules)
+    active = [(len(lines), rule) for rule in rules]
     next_local = 0
     for i, clean in enumerate(visible):
         while next_local < len(local) and local[next_local][0] <= i:
-            active.append(local[next_local][1])
+            active.append(local[next_local][1:])
             next_local += 1
         if not clean:
             continue
-        for name, args, body, header in active:
+        for end, (name, args, body, header) in active:
             start = offsets[i]
             last = start + len(body)
-            if last not in line_at:
+            if last not in line_at or line_at[last] > end:
                 continue
             captures = {}
             aliases = []
@@ -612,7 +623,10 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             else:
                 if aliases and (resolve is None or any(resolve().get(alias) != value for alias, value in aliases)):
                     continue
-                tail = ", ".join(macro_argument(captures[a]) for a in args)
+                count = len(args)
+                while count and captures[args[count - 1][0]] == args[count - 1][1]:
+                    count -= 1
+                tail = ", ".join(macro_argument(captures[argument]) for argument, _ in args[:count])
                 groups[header].append((i, line_at[last] - i, f"{name} {tail}".rstrip(), name))
         groups["gas-macros/branch.inc"].extend((i, length, text, name) for text, length, name in comparisons(visible, i))
         groups["gas-macros/equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
@@ -1010,7 +1024,7 @@ def main():
             return None
         resolved = path.resolve()
         if resolved.is_relative_to(root) and not resolved.is_relative_to(root / ".asmr"):
-            return header_lines(resolved)
+            return resolved, header_lines(resolved)
         return None
 
     @cache
