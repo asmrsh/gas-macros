@@ -19,6 +19,13 @@
     jmp \target
 .endm
 
+# gas-macro: match
+# asmr-api: in: 64-bit cursor, jump target | clobber: cursor and flags except CF | ret: increments cursor and jumps to target
+.macro gas_next cursor, target
+    incq \cursor
+    jmp \target
+.endm
+
 # Consume a byte at the cursor when it matches the immediate.
 # gas-macro: match
 # asmr-api: in: byte immediate without dollar prefix, mismatch target, 64-bit cursor default rdi | clobber: cursor on match and flags | ret: jumps on mismatch or advances cursor by one
