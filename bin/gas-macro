@@ -803,14 +803,14 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
     for index, line in enumerate(visible):
         if line and (match := LITERAL_INCLUDE.fullmatch(line)):
             imported.setdefault(match[2], index)
-    if context_includes is not None:
-        context_includes.update(imported)
     available = imported.copy()
     if projection:
         for header, index in imported.items():
             for projected in projection(header):
                 if projected in sparse:
                     available[projected] = min(available.get(projected, index), index)
+    if context_includes is not None:
+        context_includes.update(available)
     local = []
     if local_header is not None:
         local = sorted(local_templates(src.splitlines(), path, local_header, {rule.name for rule in rules}),

@@ -1121,6 +1121,17 @@ other: .asciz "with NUL"
         projection.parent.mkdir()
         projection.write_text('.include "asmr-reuse/memory/copy_pair.inc"\n')
         import_line = '.include "memory/copy.inc"\n'
+        self.file.write_text(original)
+        context = self.root / "projection-user.s"
+        context.write_text(".if 0\n" + import_line + ".endif\n")
+        flags = ("--locked", "--net-positive", "--verify")
+        self.assertEqual(self.cli("scan", context, *flags)["files"], [])
+        context.write_text(import_line)
+        shared = self.cli("scan", context, *flags)
+        self.assertEqual(shared["verified_definition_cost"], 0)
+        self.assertGreater(shared["verified_net_saved"], 0)
+        self.assertEqual(shared["files"][0]["rules"], {"copy_pair": 3})
+
         self.file.write_text(import_line + original)
         report = self.cli("apply", "--locked", "--net-positive")
         self.assertEqual(report["files"][0]["rules"], {"copy_pair": 3})
