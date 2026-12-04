@@ -30,6 +30,7 @@ COMPARE_IMMEDIATE = re.compile(
     rf"cmp([bwlq])\s+(\$(?:{IMMEDIATE}|'(?:\\.|[^'\\,])'))\s*,\s*(%[a-z][a-z0-9]*)"
 )
 JUMP_EQUAL = re.compile(rf"je\s+({SYMBOL}|[0-9]+[fb])")
+STACK = re.compile(r"(pushq|popq)\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))")
 RIP = re.compile(rf"{SYMBOL}(?=\(%rip\))")
 
 
@@ -247,7 +248,25 @@ def discover(lines, path, found):
                 found[tuple(block)].append((path, i))
 
 
-def rewrite(src, rules, measure, found=None, path=None, resolve=None):
+def stack_runs(lines, start):
+    first = STACK.fullmatch(lines[start] or "")
+    if not first:
+        return
+    previous = STACK.fullmatch(lines[start - 1] or "") if start else None
+    if previous and previous[1] == first[1]:
+        return
+    name = "gas_" + first[1][:-1]
+    registers = [first[2]]
+    for i in range(start + 1, len(lines)):
+        match = STACK.fullmatch(lines[i] or "")
+        if not match or match[1] != first[1]:
+            break
+        registers.append(match[2])
+    if len(registers) > 1:
+        yield len(registers), f"{name} " + ", ".join(registers), name
+
+
+def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     visible = list(code_lines(lines, insert, wrapped))
@@ -292,6 +311,8 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None):
                 groups[header].append((i, len(body), f"{name} {tail}".rstrip(), name))
         groups["branch.inc"].extend((i, length, text, "gas_je_any") for text, length in comparisons(visible, i))
         groups["equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
+        if stack:
+            groups["stack.inc"].extend((i, length, text, name) for length, text, name in stack_runs(visible, i))
 
     def render(edits):
         result = list(lines)
@@ -420,6 +441,7 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--diff", action="store_true")
     parser.add_argument("--verify", action="store_true", help="resolve constants and compare ELF in a read-only scan")
+    parser.add_argument("--stack", action="store_true", help="group pushes and pops into register-list macros")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     args = parser.parse_intermixed_args()
     measure = lambda s: len(s.encode())
@@ -457,7 +479,7 @@ def main():
                 return {}
 
         resolver = resolve if args.verify or args.mode == "apply" else None
-        after, edits = rewrite(before, rules, measure, patterns, path, resolver)
+        after, edits = rewrite(before, rules, measure, patterns, path, resolver, args.stack)
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))
     verified = set()

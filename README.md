@@ -36,9 +36,10 @@ gas_asciz_len program, "demo"
 
 `gas-macros/stack.inc` provides `gas_push r12, r13, r14` and
 `gas_pop r14, r13, r12`. Both execute their operands in the given order.
-Use explicit stack instructions in code checked by a version of `asff`
-that reads GAS source without expanding macros. The automatic replacement
-tool takes this into account by leaving stack sequences explicit.
+ASFF 0.6.2 checks the stack and saved registers in both macros. Keep raw
+stack instructions when supporting older ASFF versions. Pass `--stack` to
+`gas-macro scan` or `gas-macro apply` to group consecutive register pushes
+and pops. The tool keeps the original register order.
 
 `gas-macros/mmap.inc` provides `gas_mmap_rw length` for a private anonymous
 read/write mapping on Linux x86-64. Pass a byte length such as `$4096` or

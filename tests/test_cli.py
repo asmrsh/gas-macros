@@ -67,6 +67,29 @@ class MacroCLI(unittest.TestCase):
         self.assertIn(".globl demo_one\ndemo_one:", output)
         self.assertEqual(self.cli("scan")["files"], [])
 
+    def test_stack_rewrite_keeps_register_order_and_labels(self):
+        self.file.write_text("""
+.text
+.globl demo
+demo:
+    pushq %rbx
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbx
+    ret
+""")
+        self.assertEqual(self.cli("scan")["files"], [])
+        report = self.cli("apply", "--stack", "-I", HEADERS)
+        self.assertEqual(report["files"][0]["rules"], {"gas_push": 1, "gas_pop": 1})
+        self.assertGreater(report["verified_saved"], 0)
+        self.assertIn("gas_push rbx, r12, r13, r14", self.file.read_text())
+        self.assertIn("gas_pop r14, r13, r12, rbx", self.file.read_text())
+        self.assertEqual(self.cli("scan", "--stack")["files"], [])
+
     def test_text_templates_preserve_quoted_bytes_and_length(self):
         self.file.write_text(r"""
 .section .rodata
