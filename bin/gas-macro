@@ -1322,6 +1322,8 @@ def main():
     parser.add_argument("mode", choices=("scan", "apply"))
     parser.add_argument("paths", nargs="*", type=Path, default=[Path(".")])
     parser.add_argument("--workspace", action="store_true", help="process the ASMR projects within the given directories")
+    parser.add_argument("--source-only", action="store_true",
+                        help="limit workspace rewrites to each project's src/ and include/")
     parser.add_argument("--encoding", help="measure with a tiktoken encoding (default: UTF-8 bytes)")
     parser.add_argument("--net-positive", action="store_true", help="keep only edits that pay for their macro definitions")
     parser.add_argument("--only-rule", metavar="NAME", action="append", default=[],
@@ -1366,6 +1368,8 @@ def main():
     strict = args.mode == "apply" and not args.skip_failed
     if args.workspace and args.unit:
         parser.error("--workspace cannot be combined with --unit")
+    if args.source_only and not args.workspace:
+        parser.error("--source-only requires --workspace")
     workspace_apply = args.workspace and args.mode == "apply"
     if workspace_apply:
         args.verify = args.installed_only = True
@@ -1393,8 +1397,12 @@ def main():
         enc = tiktoken.get_encoding(args.encoding)
         measure = lambda s: len(enc.encode_ordinary(s))
     roots = workspace_projects(args.paths) if args.workspace else args.paths
-    paths = sorted({p.absolute() for p in source_files(roots)
-                    if p.is_file() and not p.is_symlink() and p.suffix in SUFFIXES})
+    assembly = sorted({p.absolute() for p in source_files(roots)
+                       if p.is_file() and not p.is_symlink() and p.suffix in SUFFIXES})
+    paths = assembly
+    if args.source_only:
+        source_roots = {root / directory for root in roots for directory in ("src", "include")}
+        paths = [path for path in assembly if not source_roots.isdisjoint(path.parents)]
     if args.unit and (len(paths) != 1 or paths[0].suffix != ".inc" or not (args.verify or args.mode == "apply")):
         parser.error("--unit requires one .inc input and --verify or apply")
     dirty = set().union(*(modified_paths(root) for root in roots)) if workspace_apply else set()
@@ -1408,7 +1416,7 @@ def main():
     extra = [p.resolve() for p in args.includes]
     caller_units = {}
     if (args.workspace and args.verify) or args.callers or ((args.asff_check or args.skip_failed) and not args.unit):
-        unit_paths = paths
+        unit_paths = assembly
         if not args.workspace:
             projects = {project_root(path.parent) for path in paths if path.suffix == ".inc"}
             unit_paths = source_files(sorted(projects))

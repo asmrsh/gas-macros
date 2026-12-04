@@ -140,6 +140,7 @@ Use `scan --workspace DIRECTORY` to find projects by `asmr.toml` and scan
 them together. It skips hidden directories and common build or vendor trees.
 Discovery stops at each project root and uses its normal assembly file
 selection, including Git tracking for checkouts.
+Add `--source-only` to limit candidates to each project's `src/` and `include/`.
 With `--verify`, workspace scans verify a candidate header through every tracked
 same-project `.s` file that reaches it through literal `.include` directives.
 JSON reports list those units. Headers with no callers in the scan are checked

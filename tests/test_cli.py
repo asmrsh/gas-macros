@@ -1286,6 +1286,28 @@ gas_equ ABI_, "SYS_MAP, 9", "RW, 1 | 2", "FLAGS, (1 << 5) | 2"
         self.assertIn("gas_nop5", (first / "source.inc").read_text())
         self.assertIn("gas_nop5", (second / "source.inc").read_text())
 
+    def test_source_only_keeps_test_callers_in_verification(self):
+        (self.root / "asmr.toml").write_text('[package]\nname="demo"\n')
+        include = self.root / "include"
+        tests = self.root / "tests"
+        include.mkdir()
+        tests.mkdir()
+        header = self.file.rename(include / self.file.name)
+        fixture = tests / "fixture.s"
+        original = '.include "demo.inc"\n.text\n' + '    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n' * 4
+        fixture.write_text(original)
+        self.file = self.root
+        flags = ("--workspace", "--only-rule", "gas_nop5", "-I", HEADERS)
+        all_files = self.cli("scan", *flags)
+        self.assertEqual([Path(item["path"]) for item in all_files["files"]], [header, fixture])
+        report = self.cli("apply", "--source-only", *flags)
+        self.assertEqual(report["files_scanned"], 1)
+        (candidate,) = report["files"]
+        self.assertEqual(candidate["units"], [str(fixture)])
+        self.assertTrue(candidate["verified"])
+        self.assertEqual(fixture.read_text(), original)
+        self.assertIn("gas_nop5", header.read_text())
+
     def test_inline_comments_survive_macro_rewrites(self):
         pushes = "    pushq %r12\n    pushq %r13\n    pushq %r14\n"
         documented = pushes.replace("%r13", "%r13  # Preserve the caller's state")
