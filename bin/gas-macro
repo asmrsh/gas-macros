@@ -200,7 +200,7 @@ def import_position(lines):
     return first + 2 if wrapped else first, wrapped
 
 
-def code_lines(lines, insert, wrapped):
+def code_lines(lines, insert, wrapped, argument_notes=None):
     # Treat conditional blocks, repeat bodies and macro definitions as opaque.
     depth = 0
     for i, line in enumerate(lines):
@@ -213,9 +213,18 @@ def code_lines(lines, insert, wrapped):
         elif OPEN.match(clean):
             depth += 1
             yield None
-        elif depth or clean.startswith((".else", ".elseif")) or (
-            (";" in clean or "#" in clean) and not COMPARE_IMMEDIATE.fullmatch(clean)
-        ):
+        elif depth or clean.startswith((".else", ".elseif")):
+            yield None
+        elif (";" in clean or "#" in clean) and not COMPARE_IMMEDIATE.fullmatch(clean):
+            if argument_notes is not None:
+                instruction, _, note = clean.partition("#")
+                instruction, note = instruction.rstrip(), note.strip()
+                move = ARG_MOVE.fullmatch(instruction)
+                # Keep tool annotations attached to the instruction they control.
+                lower = note.lower()
+                if move and not lower.startswith("@") and not any(
+                        marker in lower for marker in ("asff:", "noqa", "gas-macro:")):
+                    argument_notes[i] = instruction, move[2], note
             yield None
         else:
             yield clean
@@ -324,7 +333,8 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             sparse=None, gas_sparse=False, whole=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
-    visible = list(code_lines(lines, insert, wrapped))
+    argument_notes = {} if arguments else None
+    visible = list(code_lines(lines, insert, wrapped, argument_notes))
     if found is not None:
         discover(visible, path, found)
     imported = {m[2] for line in visible if line and (m := LITERAL_INCLUDE.fullmatch(line))}
@@ -368,9 +378,14 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         groups["gas-macros/equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
         if stack:
             groups["gas-macros/stack.inc"].extend((i, length, text, name) for length, text, name in stack_runs(visible, i))
-        if arguments:
-            groups["gas-macros/args.inc"].extend((i, length, text, name)
-                                               for length, text, name in saved_arguments(visible, i))
+    if arguments:
+        arguments_view = visible.copy()
+        for index, (instruction, _, _) in argument_notes.items():
+            arguments_view[index] = instruction
+        for i, line in enumerate(arguments_view):
+            if line and line.startswith("movq"):
+                groups["gas-macros/args.inc"].extend((i, length, text, name)
+                                                   for length, text, name in saved_arguments(arguments_view, i))
 
     def render(edits):
         result = list(lines)
@@ -399,7 +414,14 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                 continue
             indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())]
             ending = newline if lines[end - 1].endswith("\n") else ""
-            text = indent + replacement + ending
+            comments = []
+            if rule == "gas_save_args" and argument_notes:
+                for i in range(start, end):
+                    if i in argument_notes:
+                        _, register, note = argument_notes[i]
+                        if note:
+                            comments.append(f"# %{register} = {note}")
+            text = newline.join(indent + line for line in (*comments, replacement)) + ending
             delta = measure("".join(lines[start:end])) - measure(text)
             if delta > 0 and (start not in best or delta > best[start][0]):
                 best[start] = delta, Edit(start, end, text, include, rule)

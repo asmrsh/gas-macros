@@ -1,8 +1,7 @@
 .ifndef GAS_MACROS_ARGS_INC
 .equ GAS_MACROS_ARGS_INC, 1
 
-# Copy a prefix of the SysV AMD64 integer argument registers in order.
-# Supply bare destination register names, as with gas_push.
+# Copy SysV integer arguments to the named registers in order.
 .macro gas_save_args first:req, second:req, third=, fourth=, fifth=, sixth=
     movq %rdi, %\first
     movq %rsi, %\second

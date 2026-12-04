@@ -250,6 +250,20 @@ other:
             self.assertIn("gas_save_args " + ", ".join(dests), output)
         self.assertEqual(self.cli("apply", "-I", HEADERS, "--args")["saved"], 0)
 
+    def test_argument_notes_keep_register_context(self):
+        partial = ("    movq %rdi, %r12  # checked by caller, asff: allow\n"
+                   "    movq %rsi, %r13\n")
+        annotated = ("    movq %rdi, %r12  # path\n    movq %rsi, %r13  # flags\n"
+                     "    movq %rdx, %r14\n")
+        source = ".text\n" + partial + "1:\n" + annotated * 6 + "    ret\n"
+        self.file.write_text(source)
+        report = self.cli("apply", "-I", HEADERS, "--args")
+        self.assertEqual(report["files"][0]["rules"], {"gas_save_args": 6})
+        output = self.file.read_text()
+        self.assertIn(partial, output)
+        self.assertEqual(output.count("    # %r12 = path\n    # %r13 = flags\n"
+                                      "    gas_save_args r12, r13, r14\n"), 6)
+
     def test_explicit_locked_macro_from_another_package(self):
         name = "linux_syscall3"
         spec = "linux::" + name

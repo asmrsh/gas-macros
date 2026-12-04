@@ -44,7 +44,8 @@ and pops. The tool keeps the original register order.
 `gas-macros/args.inc` provides `gas_save_args r12, r13, r14`. It copies two
 through six incoming SysV AMD64 integer arguments in their original register
 order. Pass bare destination register names, as with `gas_push`. Use `--args`
-in the scanner to find and verify equivalent `movq` sequences.
+in the scanner to find and verify equivalent `movq` sequences. Inline notes
+move above the macro call with the original destination register next to each note.
 
 `gas-macros/mmap.inc` provides `gas_mmap_rw length` for a private anonymous
 read/write mapping on Linux x86-64. Pass a byte length such as `$4096` or
