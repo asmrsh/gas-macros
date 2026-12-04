@@ -7,7 +7,7 @@
     cmp\width\() \immediate, \value
     je \target
     .ifnb \rest
-        gas_je_cases \width, \value, \rest
+        gas_je_cases \width, "\value", \rest
     .endif
 .endm
 

@@ -129,6 +129,9 @@ lines. The scanner omits trailing parameters when their captured operands
 equal the declared defaults, and keeps spaces inside string literals significant.
 It matches equivalent x86 conditional jump spellings, such as `je` and
 `jz`, while keeping branch targets and conditions significant.
+The branch templates also accept GNU as memory operands, including indexed
+addresses. For example, `gas_je_any b, "1(%rdi,%rsi,2)", 1f, $'x', $'X'`
+keeps both reads from the original compare-and-branch sequence.
 Locked templates with literal registry constants also match equal immediates.
 For example, `--macro std::std_write --verify` can match a write sequence
 that loads `$1` or an equivalent local alias instead of `$LINUX_WRITE`.
@@ -144,6 +147,7 @@ The report also gives net savings after reading those definitions. Verified
 net savings count only the definitions needed by verified rewrites.
 Add `--net-positive` to skip groups that would cost more than they save.
 Identical definition sets are counted once across the input files.
+Definitions already included above a replacement add no cost.
 Use `--encoding o200k_base` to make selection token-based.
 Use `--local` to match linear project macros defined in the source or in
 project headers it already includes, including nested headers. The scanner

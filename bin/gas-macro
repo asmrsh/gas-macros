@@ -47,7 +47,7 @@ OPEN = re.compile(r"\.(?:if\w*|macro|irp|irpc|rept)(?:\s|$)")
 CLOSE = re.compile(r"\.(?:endif|endm|endr)(?:\s|$)")
 INSTRUCTION = re.compile(r"[a-z][a-z0-9]*(?:\s+[^;#]+)?$")
 COMPARE_IMMEDIATE = re.compile(
-    rf"cmp([bwlq])\s+(\$(?:{IMMEDIATE}|'(?:\\.|[^'\\,])'))\s*,\s*(%[a-z][a-z0-9]*)"
+    rf"cmp([bwlq])\s+(\$(?:{IMMEDIATE}|'(?:\\.|[^'\\,])'))\s*,\s*({REGISTER}|{ADDRESS})"
 )
 BRANCH_TARGET = rf"(?:{SYMBOL}|[0-9]+[fb])"
 JCC_ALIASES = {
@@ -453,10 +453,14 @@ def comparisons(lines, start):
             break
         operands.append(compare[2])
     if len(operands) > 1:
-        if macro := WS_BRANCHES.get(tuple(integer(part[1:]) for part in operands)):
+        # The whitespace wrappers in existing releases forward their operand
+        # without quotes, so indexed addresses use gas_je_any directly.
+        macro = WS_BRANCHES.get(tuple(integer(part[1:]) for part in operands)) if "," not in value else None
+        if macro:
             yield f"{macro} {width}, {value}, {target}", 2 * len(operands), macro
         else:
-            yield f"gas_je_any {width}, {value}, {target}, " + ", ".join(operands), 2 * len(operands), "gas_je_any"
+            call = f"gas_je_any {width}, {macro_argument(value)}, {target}, " + ", ".join(operands)
+            yield call, 2 * len(operands), "gas_je_any"
 
 
 def branch_cases(lines, start):
@@ -473,7 +477,7 @@ def branch_cases(lines, start):
             break
         cases.extend((compare[2], branch[1]))
         targets.add(branch[1])
-        directive = f"gas_je_cases {width}, {value}, " + ", ".join(cases)
+        directive = f"gas_je_cases {width}, {macro_argument(value)}, " + ", ".join(cases)
         if len(directive) > 120:
             break
         if len(cases) >= 6 and len(targets) > 1:
@@ -641,11 +645,15 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
     visible = list(code_lines(lines, insert, wrapped, argument_notes))
     if found is not None:
         discover(visible, path, found, vary_registers)
-    imported = {m[2] for line in visible if line and (m := LITERAL_INCLUDE.fullmatch(line))}
+    imported = {}
+    for index, line in enumerate(visible):
+        if line and (match := LITERAL_INCLUDE.fullmatch(line)):
+            imported.setdefault(match[2], index)
     available = imported.copy()
-    for header in imported:
+    for header, index in imported.items():
         if projection and header.startswith("gas-macros/"):
-            available.update(projection(header))
+            for projected in projection(header):
+                available[projected] = min(available.get(projected, index), index)
     local = []
     if local_header is not None:
         local = sorted(local_templates(src.splitlines(), path, local_header, {rule[0] for rule in rules}),
@@ -726,7 +734,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         result = list(lines)
         for edit in sorted(edits, key=lambda e: e.start, reverse=True):
             result[edit.start:edit.end] = [edit.text]
-        headers = sorted({e.header for e in edits if e.header is not None} - available)
+        headers = sorted({e.header for e in edits if e.header is not None})
         result[insert:insert] = [f'.include "{header}"{newline}' for header in headers]
         return "".join(result)
 
@@ -743,6 +751,11 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                     include = locked
                 elif projected or not whole:
                     continue
+            if include in available:
+                if available[include] >= start:
+                    continue
+                # This definition is already visible and costs no new context.
+                include = None
             end = start + size
             indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())]
             ending = newline if lines[end - 1].endswith("\n") else ""

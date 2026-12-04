@@ -320,6 +320,36 @@ other: .asciz "with NUL"
         self.assertIn("gas_je_cases b, %al, $'x', 1f, $'y', 3f, $'x', 2f\n    movq $9, %rax",
                       self.file.read_text())
 
+    def test_branch_templates_keep_memory_operands_and_order(self):
+        self.file.write_text(r"""
+.include "gas-macros/branch.inc"
+.include "gas-macros/branch-cases.inc"
+.text
+    cmpb $' ', 1(%rdi,%rsi,2)
+    je 1f
+    cmpb $'\t', 1(%rdi,%rsi,2)
+    je 1f
+    cmpb $'x', (%rdi,%rsi)
+    jz 1f
+    cmpb $'z', (%rdi,%rsi)
+    je 2f
+    cmpb $'x', (%rdi,%rsi)
+    je 3f
+1:
+    ret
+2:
+    ret
+3:
+    ret
+""".lstrip())
+        report = self.cli("apply", "--cases", "--net-positive", "-I", HEADERS)
+        self.assertEqual(report["files"][0]["rules"], {"gas_je_any": 1, "gas_je_cases": 1})
+        self.assertTrue(report["files"][0]["verified"])
+        self.assertEqual(report["verified_definition_cost"], 0)
+        output = self.file.read_text()
+        self.assertIn(r"""gas_je_any b, "1(%rdi,%rsi,2)", 1f, $' ', $'\t'""", output)
+        self.assertIn("""gas_je_cases b, "(%rdi,%rsi)", $'x', 1f, $'z', 2f, $'x', 3f""", output)
+
     def test_wrong_macro_preserves_source(self):
         headers = self.root / "include" / "gas-macros"
         headers.mkdir(parents=True)
