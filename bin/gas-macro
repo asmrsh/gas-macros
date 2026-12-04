@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -879,6 +880,26 @@ def verify(plan, assembler, objcopy, extra, definitions, unit=None):
             raise ValueError(f"{unit or path}: ELF comparison failed for {path}")
 
 
+def verify_api(plan, asmr):
+    path, root, before, after, _ = plan
+    # The native extractor reserves two bytes in its 256 KiB source buffer.
+    if any(len(source.encode()) > (256 << 10) - 2 for source in (before, after)):
+        raise ValueError(f"{path}: source exceeds the asmr api input limit")
+    with tempfile.TemporaryDirectory(prefix="gas-macro-api-") as temp:
+        source_path = Path(temp, "source.s")
+        outputs = []
+        for source in (before, after):
+            source_path.write_text(source)
+            result = subprocess.run([asmr, "api", source_path], cwd=root, text=True, capture_output=True,
+                                    timeout=20, check=False)
+            if result.returncode:
+                raise ValueError(f"{path}: asmr api failed\n{result.stderr.strip()}")
+            outputs.append(result.stdout.splitlines(keepends=True))
+    if outputs[0] != outputs[1]:
+        diff = "".join(difflib.unified_diff(*outputs, fromfile="before", tofile="after"))
+        raise ValueError(f"{path}: generated API differs\n{diff.rstrip()}")
+
+
 def write_file(path, before, after):
     mode = path.stat().st_mode
     temp_path = None
@@ -953,6 +974,7 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--diff", action="store_true")
     parser.add_argument("--verify", action="store_true", help="resolve constants and compare ELF in a read-only scan")
+    parser.add_argument("--api-check", action="store_true", help="also compare the generated asmr api contracts")
     parser.add_argument("--macro", metavar="PACKAGE::MACRO", action="append", default=[],
                         help="use an additional linear GAS macro from asmr.reuse.lock")
     parser.add_argument("--locked", action="store_true", help="discover linear macros in installed locked exports")
@@ -966,8 +988,13 @@ def main():
     parser.add_argument("--unit", type=Path, action="append", default=[],
                         help="verify a header through a GAS source that directly includes it (repeatable)")
     args = parser.parse_intermixed_args()
-    if args.local and args.mode == "scan":
+    if (args.local or args.api_check) and args.mode == "scan":
         args.verify = True
+    asmr = shutil.which(os.environ.get("ASMR_API", "asmr")) if args.api_check else None
+    if args.api_check and asmr is None:
+        parser.error("--api-check requires asmr on PATH or ASMR_API pointing to the executable")
+    if asmr is not None:
+        asmr = Path(asmr).absolute()
     if args.mode != "scan" or args.discover <= 0:
         for enabled, flag in ((args.vary_registers, "--vary-registers"), (args.cross_project, "--cross-project")):
             if enabled:
@@ -1094,6 +1121,8 @@ def main():
             try:
                 for unit in units:
                     verify(plan, "as", "objcopy", extra, used, unit)
+                if asmr is not None:
+                    verify_api(plan, asmr)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 if args.mode == "apply":
                     raise

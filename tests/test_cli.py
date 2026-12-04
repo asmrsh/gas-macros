@@ -1,9 +1,11 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "bin/gas-macro"
@@ -664,6 +666,32 @@ other: .asciz "with NUL"
         self.assertTrue(self.file.read_text().endswith(
             ".text\n    push_pair\n    push_pair %rsi\n    push_pair %rax, %rdx\n"
         ))
+
+    def test_api_check_rejects_a_byte_identical_rewrite_before_writing(self):
+        initial = (
+            ".macro save_pair\n    pushq %rax\n    pushq %rdx\n.endm\n"
+            ".text\n.globl exported\nexported:\n    pushq %rax\n    pushq %rdx\n"
+        )
+        self.file.write_text(initial)
+        asmr = self.root / "test-asmr"
+        asmr.write_text(
+            '#!/bin/sh\n'
+            'test "$1" = api || exit 2\n'
+            'if grep -q "^    save_pair$" "$2"; then\n'
+            '    echo ".extern exported # clobber: rax"\n'
+            'else\n'
+            '    echo ".extern exported # clobber: rax, rdx"\n'
+            'fi\n'
+        )
+        asmr.chmod(0o755)
+        self.assertGreater(self.cli("scan", "--local")["verified_saved"], 0)
+        with patch.dict(os.environ, {"ASMR_API": str(asmr)}):
+            scan = self.cli("scan", "--local", "--api-check")
+            self.assertEqual(scan["verified_saved"], 0)
+            self.assertIn("generated API differs", scan["verification_errors"][str(self.file)])
+            error = self.cli("apply", "--local", "--api-check", succeeds=False)
+            self.assertIn("generated API differs", error)
+        self.assertEqual(self.file.read_text(), initial)
 
     def test_discover_with_register_families(self):
         before = """.text

@@ -140,6 +140,10 @@ project headers it already includes, including nested headers. The scanner
 keeps calls between the definition and a top-level `.purgem` in the source,
 skips ambiguous names, and verifies the resulting ELF. It does not add
 another include for these calls.
+Use `--api-check` to compare the generated `asmr api` output for each file
+in addition to the ELF comparison. This catches changes to source-level
+inference even when the object is identical. The option uses `asmr` on
+`PATH` or the executable specified by `ASMR_API`.
 The scanner ranks candidate macro includes by measured savings with their
 import cost and chooses non-overlapping substitutions within each group.
 Add `--vary-registers` to find sequences that use different general-purpose
