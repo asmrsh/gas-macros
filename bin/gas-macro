@@ -436,14 +436,10 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         if projection and header.startswith("gas-macros/"):
             available.update(projection(header))
     groups = defaultdict(list)
-    seen_text = False
     for i, clean in enumerate(visible):
         if not clean:
             continue
-        seen_text = seen_text or clean.startswith((".text", ".section .text", ".gas_comdat"))
         for name, args, body, header in rules:
-            if seen_text and name == ".gas_rodata_comdat":
-                continue
             window = visible[i:i + len(body)]
             if len(window) != len(body):
                 continue

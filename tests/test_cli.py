@@ -68,6 +68,16 @@ class MacroCLI(unittest.TestCase):
         self.assertIn(".globl demo_one\ndemo_one:", output)
         self.assertEqual(self.cli("scan")["files"], [])
 
+    def test_comdat_rodata_after_text(self):
+        self.file.write_text(
+            '.text\nret\n.section .rodata.example_constant,"aG",@progbits,example_constant,comdat\n'
+            'example_constant: .quad 42\n'
+        )
+        result = self.cli("apply", "-I", HEADERS)
+        self.assertEqual(result["files"][0]["rules"], {".gas_rodata_comdat": 1})
+        self.assertTrue(result["files"][0]["verified"])
+        self.assertIn(".gas_rodata_comdat example_constant", self.file.read_text())
+
     def test_overlapping_constant_batches_preserve_long_runs(self):
         values = [1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 11, 12, 13, 14, 15, 16, 17]
         self.file.write_text("".join(f".equ PREFIX_{chr(65 + i)}, {value}\n" for i, value in enumerate(values)))
