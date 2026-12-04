@@ -235,6 +235,8 @@ inference even when the object is identical. The option uses `asmr` on
 `PATH` or the executable specified by `ASMR_API`.
 The scanner ranks candidate macro includes by measured savings with their
 import cost and chooses non-overlapping substitutions within each group.
+If another scanned file already includes the same header with identical
+contents, the batch-context estimate only charges for the new include lines.
 Add `--vary-registers` to find sequences that use different general-purpose
 registers. A placeholder such as `%<r1:32>` means the 32-bit operand of register
 slot 1. The 64-bit operand in that family uses the same slot number.

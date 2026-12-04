@@ -793,7 +793,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False,
             strings=False, tables=False, cases=False, local_header=None, installed_header=None, preserve_comments=False,
             vary_targets=False, min_instructions=3, unmatched=False, only_rules=(), suggest_imports=False,
-            globals_list=False, vary_immediates=False):
+            globals_list=False, vary_immediates=False, context_includes=None):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -803,6 +803,8 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
     for index, line in enumerate(visible):
         if line and (match := LITERAL_INCLUDE.fullmatch(line)):
             imported.setdefault(match[2], index)
+    if context_includes is not None:
+        context_includes.update(imported)
     available = imported.copy()
     if projection:
         for header, index in imported.items():
@@ -995,7 +997,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
     return render(selected), selected, render
 
 
-def positive_net_plans(plans, renderers, read_definitions, measure):
+def positive_net_plans(plans, renderers, read_definitions, measure, already_included):
     # Amortize identical definition closures across the whole input batch.
     groups = defaultdict(lambda: defaultdict(list))
     costs = {}
@@ -1013,7 +1015,7 @@ def positive_net_plans(plans, renderers, read_definitions, measure):
 
     selected = defaultdict(list)
     sizes = {path: measure(before) for path, _, before, _, _ in plans}
-    paid = set()
+    paid = set(already_included)
     while groups:
         best_key, best_sizes, best_gain = None, {}, 0
         for key, by_file in groups.items():
@@ -1672,6 +1674,7 @@ def main():
     def definition_group(root, header):
         return definitions_for({header}, root, project_includes(root)[0], extra)
 
+    context_headers = defaultdict(set)
     for path in paths:
         if path in dirty:
             skipped.append(str(path))
@@ -1708,7 +1711,8 @@ def main():
                                        if args.installed_only or args.suggest_imports else None, preserve_comments=args.comments,
                                        vary_targets=args.vary_targets, min_instructions=args.min_instructions or 3,
                                        unmatched=args.unmatched, only_rules=args.only_rule, suggest_imports=args.suggest_imports,
-                                       globals_list=args.globals, vary_immediates=args.vary_immediates)
+                                       globals_list=args.globals, vary_immediates=args.vary_immediates,
+                                       context_includes=context_headers[root])
         if before != after and not (args.skip_failed and str(path) in failures):
             if args.skip_failed and args.net_positive:
                 try:
@@ -1720,8 +1724,17 @@ def main():
             plans.append((path, root, before, after, edits))
             if args.net_positive or args.suggest_imports:
                 renderers[path] = render
+    relevant_headers = {edit.header for plan in plans for edit in plan[4] if edit.header}
+    already_included = set()
+    for root, headers in context_headers.items():
+        for header in headers & relevant_headers:
+            try:
+                already_included.update(definition_group(root, header).items())
+            except (OSError, ValueError):
+                # An unavailable context include cannot offset a definition cost.
+                continue
     if args.net_positive:
-        plans = positive_net_plans(plans, renderers, definition_group, measure)
+        plans = positive_net_plans(plans, renderers, definition_group, measure, already_included)
     verified = set()
     definitions = {}
     per_file_definitions = {}
@@ -1743,7 +1756,7 @@ def main():
             continue
         used_definitions = {(header, source) for header, source in used.items()}
         for key in used_definitions - definitions.keys():
-            definitions[key] = measure(key[1])
+            definitions[key] = 0 if key in already_included else measure(key[1])
         if pending_import:
             continue
         if args.verify or args.mode == "apply":

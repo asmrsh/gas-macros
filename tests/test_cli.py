@@ -475,6 +475,23 @@ second_function:
         for path in (self.file, other):
             self.assertEqual(path.read_text().count("gas_nop5"), repeats)
 
+    def test_net_positive_accounts_for_an_existing_context_include(self):
+        source = ".text\n" + "    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n" * 2 + "    ret\n"
+        self.file.write_text(source)
+        context = self.root / "context.inc"
+        include = '.include "gas-macros/nop.inc"\n'
+        flags = ("--net-positive", "-I", HEADERS, "--only-rule", "gas_nop5")
+        context.write_text(".if 0\n" + include + ".endif\n")
+        self.assertEqual(self.cli("apply", context, *flags)["files"], [])
+        context.write_text(include)
+        report = self.cli("apply", context, *flags)
+        rewritten, = report["files"]
+        self.assertTrue(rewritten["verified"])
+        self.assertEqual(rewritten["rules"], {"gas_nop5": 2})
+        self.assertEqual(report["verified_definition_cost"], 0)
+        self.assertEqual(report["verified_net_saved"], report["verified_saved"])
+        self.assertEqual(context.read_text(), include)
+
     def test_net_positive_can_keep_native_edits_in_a_filtered_file(self):
         source = (".text\n    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n"
                   '.include "gas-macros/nop.inc"\n'
