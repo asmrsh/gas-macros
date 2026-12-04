@@ -949,6 +949,22 @@ gas_equ ABI_, "SYS_MAP, 9", "RW, 1 | 2", "FLAGS, (1 << 5) | 2"
         self.cli("apply", succeeds=False)
         self.assertEqual(self.file.read_text(), SOURCE)
 
+    def test_installed_only_keeps_rewrites_with_available_headers(self):
+        installed = self.root / "include/gas-macros"
+        installed.mkdir(parents=True)
+        (installed / "equ.inc").symlink_to(HEADERS / "gas-macros/equ.inc")
+
+        mixed = self.cli("scan", "--verify")
+        self.assertFalse(mixed["files"][0]["verified"])
+        self.assertEqual(self.file.read_text(), SOURCE)
+
+        filtered = self.cli("scan", "--verify", "--installed-only")
+        self.assertTrue(filtered["files"][0]["verified"])
+        self.assertEqual(filtered["files"][0]["rules"], {"gas_enum": 1})
+        applied = self.cli("apply", "--installed-only")
+        self.assertEqual(applied["files"], filtered["files"])
+        self.assertIn(".section .text.demo_one", self.file.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

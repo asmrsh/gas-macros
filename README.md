@@ -124,6 +124,9 @@ Run the CLI from this checkout with Python 3, Git and GNU binutils. It scans GNU
 ```
 
 Use `scan` for read-only suggestions. `--discover` reports repeated instruction sequences and sample locations for future macros. `--json` reports per-file savings, the cost of reading the referenced macro definitions once, and verification results when requested.
+Use `--installed-only` when scanning or applying across projects with different
+dependencies. It considers imports available on each project's include paths or
+listed in its sparse lock. A locked header still needs to pass verification.
 Linear templates can match `label: .ascii "..."` on one line or on separate
 lines. The scanner omits trailing parameters when their captured operands
 equal the declared defaults, and keeps spaces inside string literals significant.

@@ -638,7 +638,7 @@ def select_intervals(candidates):
 
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
             sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False,
-            strings=False, tables=False, cases=False, local_header=None):
+            strings=False, tables=False, cases=False, local_header=None, installed_header=None):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -756,6 +756,9 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                     continue
                 # This definition is already visible and costs no new context.
                 include = None
+            elif installed_header is not None and include is not None and include not in sparse:
+                if not installed_header(include):
+                    continue
             end = start + size
             indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())]
             ending = newline if lines[end - 1].endswith("\n") else ""
@@ -1085,6 +1088,7 @@ def main():
     parser.add_argument("--macro", metavar="PACKAGE::MACRO", action="append", default=[],
                         help="use an additional linear GAS macro from asmr.reuse.lock")
     parser.add_argument("--locked", action="store_true", help="discover linear macros in installed locked exports")
+    parser.add_argument("--installed-only", action="store_true", help="skip suggestions for headers outside the include paths and lock")
     parser.add_argument("--local", action="store_true", help="verify use of linear macros already defined or included by the project")
     parser.add_argument("--stack", action="store_true", help="group pushes and pops into register-list macros")
     parser.add_argument("--args", action="store_true", help="group sequential SysV argument register copies")
@@ -1167,6 +1171,10 @@ def main():
         return projected_exports(root, header, extra)
 
     @cache
+    def installed_header(root, header):
+        return find_include(root, header, extra) is not None
+
+    @cache
     def definition_group(root, header):
         return definitions_for({header}, root, project_includes(root)[0], extra)
 
@@ -1199,7 +1207,9 @@ def main():
                                        args.args, *project_includes(root), vary_registers=args.vary_registers,
                                        projection=lambda header: projection(root, header), clear=args.clear,
                                        strings=args.strings, tables=args.tables, cases=args.cases,
-                                       local_header=(lambda name: local_header(root, name)) if args.local else None)
+                                       local_header=(lambda name: local_header(root, name)) if args.local else None,
+                                       installed_header=(lambda name: installed_header(root, name))
+                                       if args.installed_only else None)
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))
             if args.net_positive:
