@@ -166,9 +166,26 @@ demo:
             unit.write_text('.equ ROOT_ONLY, 7\n.include "demo.inc" # use the shared header\n')
         standalone = self.cli("scan", "--verify", "-I", HEADERS)
         self.assertEqual(standalone["verified_saved"], 0)
+        self.assertEqual(standalone["verified_definition_cost"], 0)
+        self.assertEqual(standalone["verified_net_saved"], 0)
         verified = self.cli("apply", "-I", HEADERS, "--unit", units[0], "--unit", units[1])
         self.assertGreater(verified["verified_saved"], 0)
         self.assertIn("gas_nop5", self.file.read_text())
+
+    def test_verified_net_cost_counts_shared_header_once(self):
+        single = self.cli("scan", "--verify", "-I", HEADERS)
+        another = self.root / "another.inc"
+        another.write_text(SOURCE)
+        both = json.loads(subprocess.check_output(
+            [CLI, "scan", self.file, another, "--verify", "-I", HEADERS, "--json"],
+            cwd=self.root, text=True,
+        ))
+        cost = single["verified_definition_cost"]
+        self.assertGreater(cost, 0)
+        self.assertEqual(both["verified_saved"], 2 * single["verified_saved"])
+        self.assertEqual(both["verified_definition_cost"], cost)
+        self.assertEqual(both["verified_net_saved"], both["verified_saved"] - cost)
+        self.assertEqual(both["net_saved"], both["verified_net_saved"])
 
     def test_header_verification_rejects_inactive_include(self):
         unit = self.root / "inactive.s"

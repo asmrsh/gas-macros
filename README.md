@@ -115,6 +115,8 @@ Run the CLI from this checkout with Python 3, Git and GNU binutils. It scans GNU
 ```
 
 Use `scan` for read-only suggestions. `--discover` reports repeated instruction sequences and sample locations for future macros. `--json` reports per-file savings, the cost of reading the referenced macro definitions once, and verification results when requested.
+The report also gives net savings after reading those definitions. Verified
+net savings count only the definitions needed by verified rewrites.
 The scanner ranks candidate macro includes by measured savings with their
 import cost and chooses non-overlapping substitutions within each group.
 Add `--vary-registers` to find sequences that use different general-purpose

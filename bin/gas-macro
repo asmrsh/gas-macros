@@ -609,7 +609,8 @@ def definitions_for(headers, root, sparse, extra):
             pending.extend(m[2] for m in LITERAL_INCLUDE.finditer(source)
                            if m[2].startswith(SPARSE_PREFIX))
         else:
-            source = (LIBRARY / Path(header).name).read_text()
+            path = find_include(root, header, extra) or LIBRARY / Path(header).name
+            source = path.read_text()
         definitions[header] = source
     return definitions
 
@@ -834,20 +835,33 @@ def main():
             plans.append((path, root_for_file(), before, after, edits))
     verified = set()
     definitions = {}
+    verified_definitions = set()
+    complete_definitions = True
     for plan in plans:
         path, root, _, _, edits = plan
         try:
             used = definitions_for({e.header for e in edits}, root, project_includes(root)[0], extra)
-            definitions.update({(header, source): measure(source) for header, source in used.items()})
-            if args.verify or args.mode == "apply":
-                for unit in units:
-                    verify(plan, "as", "objcopy", extra, used, unit)
-                verified.add(path)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
+        except (OSError, ValueError) as error:
             if args.mode == "apply":
                 raise
+            complete_definitions = False
             if args.verify:
                 failures[str(path)] = str(error)
+            continue
+        used_definitions = {(header, source) for header, source in used.items()}
+        for key in used_definitions - definitions.keys():
+            definitions[key] = measure(key[1])
+        if args.verify or args.mode == "apply":
+            try:
+                for unit in units:
+                    verify(plan, "as", "objcopy", extra, used, unit)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                if args.mode == "apply":
+                    raise
+                failures[str(path)] = str(error)
+            else:
+                verified.add(path)
+                verified_definitions.update(used_definitions)
     if args.mode == "apply":
         for path, _, before, _, _ in plans:
             if path.is_symlink() or path.read_bytes() != before.encode():
@@ -865,9 +879,14 @@ def main():
                 fromfile=str(path), tofile=str(path)))
         results.append(row)
     definition_cost = sum(definitions.values())
+    saved = sum(r["saved"] for r in results)
+    verified_saved = sum(r["saved"] for r in results if r["verified"])
+    verified_cost = sum(definitions[key] for key in verified_definitions)
     report = {"mode": args.mode, "unit": args.encoding or "bytes", "files_scanned": len(paths) - len(skipped),
-              "skipped": skipped, "saved": sum(r["saved"] for r in results), "files": results,
-              "definition_cost": definition_cost, "verified_saved": sum(r["saved"] for r in results if r["verified"]),
+              "skipped": skipped, "saved": saved, "files": results,
+              "definition_cost": definition_cost, "net_saved": saved - definition_cost if complete_definitions else None,
+              "verified_saved": verified_saved, "verified_definition_cost": verified_cost,
+              "verified_net_saved": verified_saved - verified_cost,
               "verification_errors": failures,
               "discovered": summary(patterns, args.discover) if patterns is not None else []}
     if args.json:
@@ -880,6 +899,10 @@ def main():
         print(f'{args.mode}: {report["files_scanned"]} files, {len(results)} candidates, {report["saved"]} {report["unit"]} saved')
         if args.verify or args.mode == "apply":
             print(f'{len(verified)} verified files, {report["verified_saved"]} {report["unit"]} saved')
+            if verified:
+                print(f'After reading their macro definitions once: {report["verified_net_saved"]:+d} {report["unit"]} saved')
+        elif results and report["net_saved"] is not None:
+            print(f'After reading their macro definitions once: {report["net_saved"]:+d} {report["unit"]} saved')
         for failure in failures.values():
             print(failure, file=sys.stderr)
         for item in report["discovered"]:
