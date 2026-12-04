@@ -1240,19 +1240,54 @@ def verify_asff(sources, root, unit, extra, asff):
             raise ValueError(f"{unit}: ASFF rejected the replacement\n{detail}")
 
 
-def keep_verified_groups(verified_by_unit, verified, failures):
-    # If a jointly verified view loses any member, its proof no longer applies.
+def verification_neighbors(verified_by_unit):
     neighbors = defaultdict(set)
     for group in verified_by_unit.values():
         paths = {plan[0] for plan in group}
         for path in paths:
             neighbors[path].update(paths - {path})
+    return neighbors
+
+
+def keep_verified_groups(neighbors, verified, failures):
+    # If a jointly verified view loses any member, its proof no longer applies.
     pending = list(neighbors.keys() - verified)
     for failed in pending:
         for path in sorted(neighbors[failed] & verified):
             verified.remove(path)
             failures[str(path)] = f"{path}: shares an assembly unit with rejected rewrite {failed}"
             pending.append(path)
+
+
+def profitable_verified_paths(plans, neighbors, per_file_definitions, definitions, measure):
+    # Select entire connected proof groups. Identical definitions are paid once.
+    savings = {path: measure(before) - measure(after) for path, _, before, after, _ in plans}
+    remaining = set(savings)
+    groups = defaultdict(set)
+    while remaining:
+        component = {min(remaining)}
+        pending = list(component)
+        while pending:
+            additions = (neighbors[pending.pop()] & remaining) - component
+            component.update(additions)
+            pending.extend(additions)
+        remaining.difference_update(component)
+        used = frozenset(item for path in component for item in per_file_definitions[path])
+        groups[used].update(component)
+
+    selected = set()
+    paid = set()
+
+    def gain(used):
+        return sum(savings[path] for path in groups[used]) - sum(definitions[item] for item in used - paid)
+
+    while groups:
+        best = max(groups, key=gain)
+        if gain(best) <= 0:
+            break
+        paid.update(best)
+        selected.update(groups.pop(best))
+    return selected
 
 
 def write_file(path, before, after):
@@ -1579,8 +1614,15 @@ def main():
                 verified.discard(path)
                 failures[str(path)] = str(error)
     if args.skip_failed:
-        keep_verified_groups(verified_by_unit, verified, failures)
+        neighbors = verification_neighbors(verified_by_unit)
+        keep_verified_groups(neighbors, verified, failures)
         plans = [plan for plan in plans if plan[0] in verified]
+        if args.net_positive:
+            used = {item for path in verified for item in per_file_definitions[path]}
+            savings = sum(measure(before) - measure(after) for _, _, before, after, _ in plans)
+            if savings <= sum(definitions[item] for item in used):
+                verified = profitable_verified_paths(plans, neighbors, per_file_definitions, definitions, measure)
+                plans = [plan for plan in plans if plan[0] in verified]
     verified_definitions = {item for path in verified for item in per_file_definitions[path]}
     if args.skip_failed:
         definitions = {key: definitions[key] for key in verified_definitions}

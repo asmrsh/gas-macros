@@ -153,6 +153,29 @@ esac
         self.assertEqual(a.read_text(), snippet)
         self.assertEqual(b.read_text(), snippet)
 
+    def test_skip_failed_rechecks_net_savings_after_verification(self):
+        self.file.unlink()
+        (self.root / "asmr.toml").write_text('[package]\nname="demo"\n')
+        snippet = ".text\n" + "    .byte 0x0f, 0x1f, 0x44, 0x00, 0x00\n" * 10
+        first, second = (self.root / name for name in ("first.s", "second.s"))
+        first.write_text(snippet)
+        second.write_text(snippet)
+        checker = self.root / "asff"
+        checker.write_text('#!/bin/sh\ncase "$3" in */second.s) exit 1 ;; esac\n')
+        checker.chmod(0o755)
+        self.file = self.root
+        flags = ("--workspace", "--net-positive", "--only-rule", "gas_nop5", "-I", HEADERS)
+        initial = self.cli("scan", *flags)
+        self.assertGreater(initial["net_saved"], 0)
+        self.assertEqual(len(initial["files"]), 2)
+        with patch.dict(os.environ, ASMR_ASFF=str(checker)):
+            final = self.cli("apply", *flags, "--asff-check", "--skip-failed")
+        self.assertEqual(final["files"], [])
+        self.assertEqual(final["verified_net_saved"], 0)
+        self.assertIn(str(second), final["verification_errors"])
+        self.assertEqual(first.read_text(), snippet)
+        self.assertEqual(second.read_text(), snippet)
+
     def test_scan_apply_and_idempotence(self):
         report = self.cli("scan", "--diff")
         self.assertGreater(report["saved"], 0)

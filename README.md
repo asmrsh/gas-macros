@@ -158,7 +158,8 @@ aborts apply before any source files are written.
 Pass `--skip-failed` with apply to keep independently verified replacements
 when another candidate fails. Rewrites that share assembly units with a
 failed joint verification are kept out of the batch. The report lists the
-rejections and counts only applied edits.
+rejections and counts only applied edits. With `--net-positive`, the scanner
+rechecks savings after rejections and keeps profitable verified groups intact.
 Pass `--only-rule NAME` to limit a scan or apply to a rule shown in the report.
 Repeat it to select several rules. Optional rules still use their feature flags,
 for example `--strings --only-rule irp_asciz`.
