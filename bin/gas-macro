@@ -44,6 +44,8 @@ WS_BRANCHES = {
     SPACE_TAB + (r"$'\n'", r"$'\r'"): "gas_je_json_space",
 }
 STACK = re.compile(r"(pushq|popq)\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))")
+ARG_MOVE = re.compile(r"movq\s+%(rdi|rsi|rdx|rcx|r8|r9)\s*,\s*%(r(?:ax|bx|cx|dx|si|di|sp|bp|[89]|1[0-5]))")
+ARG_REGISTERS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 RIP = re.compile(rf"{SYMBOL}(?=\(%rip\))")
 
 
@@ -307,7 +309,18 @@ def stack_runs(lines, start):
         yield len(registers), f"{name} " + ", ".join(registers), name
 
 
-def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False,
+def saved_arguments(lines, start):
+    destinations = []
+    for source, line in zip(ARG_REGISTERS, lines[start:start + len(ARG_REGISTERS)]):
+        move = ARG_MOVE.fullmatch(line or "")
+        if move is None or move[1] != source:
+            break
+        destinations.append(move[2])
+    if len(destinations) >= 2:
+        yield len(destinations), "gas_save_args " + ", ".join(destinations), "gas_save_args"
+
+
+def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
             sparse=None, gas_sparse=False, whole=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
@@ -355,6 +368,9 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         groups["gas-macros/equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
         if stack:
             groups["gas-macros/stack.inc"].extend((i, length, text, name) for length, text, name in stack_runs(visible, i))
+        if arguments:
+            groups["gas-macros/args.inc"].extend((i, length, text, name)
+                                               for length, text, name in saved_arguments(visible, i))
 
     def render(edits):
         result = list(lines)
@@ -576,6 +592,7 @@ def main():
     parser.add_argument("--macro", metavar="PACKAGE::MACRO", action="append", default=[],
                         help="use an additional linear GAS macro from asmr.reuse.lock")
     parser.add_argument("--stack", action="store_true", help="group pushes and pops into register-list macros")
+    parser.add_argument("--args", action="store_true", help="group sequential SysV argument register copies")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     parser.add_argument("--unit", type=Path, action="append", default=[],
                         help="verify a header through a GAS source that directly includes it (repeatable)")
@@ -635,7 +652,7 @@ def main():
         resolver = resolve if args.verify or args.mode == "apply" else None
         root = root_for_file()
         after, edits = rewrite(before, project_rules(root), measure, patterns, path, resolver, args.stack,
-                               *project_includes(root))
+                               args.args, *project_includes(root))
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))
     verified = set()

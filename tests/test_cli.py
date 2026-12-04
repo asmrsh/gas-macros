@@ -228,6 +228,28 @@ other:
         self.assertIn("macro does not match asmr.reuse.lock", error)
         self.assertEqual(self.file.read_text(), original)
 
+    def test_argument_copies_preserve_order_and_register_count(self):
+        sources = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
+        groups = (("rsi", "rdi"), ("r12", "r13", "r14"), ("rbx", "r12", "r13", "r14"),
+                  ("r12", "r13", "r14", "r15", "rbx"),
+                  ("r12", "r13", "r14", "r15", "rbx", "rbp"))
+        odd_order = "    movq %rsi, %r12\n    movq %rdi, %r13\n"
+        before = ".text\n" + odd_order + "".join(
+            "1:\n" + "".join(f"    movq %{src}, %{dst}\n"
+                            for src, dst in zip(sources[:len(dests)], dests, strict=True))
+            for dests in groups
+        ) + "    ret\n"
+        self.file.write_text(before)
+        self.assertEqual(self.cli("scan")["files"], [])
+        result = self.cli("apply", "-I", HEADERS, "--args")
+        self.assertGreater(result["verified_saved"], 0)
+        self.assertEqual(result["files"][0]["rules"], {"gas_save_args": len(groups)})
+        output = self.file.read_text()
+        self.assertIn(odd_order, output)
+        for dests in groups:
+            self.assertIn("gas_save_args " + ", ".join(dests), output)
+        self.assertEqual(self.cli("apply", "-I", HEADERS, "--args")["saved"], 0)
+
     def test_explicit_locked_macro_from_another_package(self):
         name = "linux_syscall3"
         spec = "linux::" + name
