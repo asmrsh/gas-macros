@@ -235,6 +235,9 @@ GAS macros. Each table still emits its bytes at its original label.
 Use `--cfi-runs` to group adjacent CFA and saved-register directives into
 local GAS macros. Their positions relative to machine instructions stay the
 same, and ELF verification checks the emitted unwind records byte for byte.
+Select `--cfi-runs --only-rule cfi_stack` to group consecutive pushes or pops
+with their regularly spaced CFA offsets. Each offset stays immediately after
+its corresponding instruction.
 Use `--globals` to group public COMDAT declarations or compiler-generated
 per-function ELF declarations into native `.globl` lists.
 This rule preserves the entry labels and declarations. Its ELF check compares

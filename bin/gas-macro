@@ -70,6 +70,7 @@ RUST_SIZE_MACRO = r""".macro gas_rust_size symbol, end
 """
 CFI_CFA_OFFSET = re.compile(r"\.cfi_def_cfa_offset\s+(0|[1-9][0-9]*)")
 CFI_REGISTER_OFFSET = re.compile(rf"\.cfi_offset\s+({REGISTER}),\s*({INTEGER})")
+CFI_STACK_MOVE = re.compile(r"(push|pop)q\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))")
 CFI_SAVE_MACRO = r""".macro gas_cfi_save reg=%rbp, cfa=16
     .cfi_def_cfa_offset \cfa
     .cfi_offset \reg, -\cfa
@@ -78,6 +79,15 @@ CFI_SAVE_MACRO = r""".macro gas_cfi_save reg=%rbp, cfa=16
 CFI_OFFSETS_MACRO = r""".macro gas_cfi_offsets offsets:vararg
     .irp offset, \offsets
         .cfi_offset \offset
+    .endr
+.endm
+"""
+CFI_STACK_MACRO = r""".macro gas_cfi_{op} cfa:req, regs:vararg
+    .set .Lgas_cfa\@, \cfa
+    .irp reg, \regs
+        {op}q %\reg
+        .cfi_def_cfa_offset .Lgas_cfa\@
+        .set .Lgas_cfa\@, .Lgas_cfa\@{step:+}
     .endr
 .endm
 """
@@ -950,6 +960,37 @@ def group_cfi_runs(lines, visible, insert, newline, measure):
     ))
 
 
+def group_cfi_stack(lines, visible, insert, newline, measure):
+    moves = {"push": (8, {}), "pop": (-8, {})}
+    i = insert
+    while i + 1 < len(lines):
+        move = CFI_STACK_MOVE.fullmatch(visible[i] or "")
+        cfa = CFI_CFA_OFFSET.fullmatch(visible[i + 1] or "")
+        if not move or lines[i].strip() != visible[i] or not cfa or len(cfa[1]) > 10:
+            i += 1
+            continue
+        operation, register = move.groups()
+        step, edits = moves[operation]
+        offset = int(cfa[1])
+        start = i
+        registers = [register]
+        i += 2
+        while i + 1 < len(lines):
+            move = CFI_STACK_MOVE.fullmatch(visible[i] or "")
+            cfa = CFI_CFA_OFFSET.fullmatch(visible[i + 1] or "")
+            if (not move or lines[i].strip() != visible[i] or move[1] != operation
+                    or not cfa or len(cfa[1]) > 10 or int(cfa[1]) != offset + step * len(registers)):
+                break
+            registers.append(move[2])
+            i += 2
+        if len(registers) > 1:
+            edits[start] = (i, f"    gas_cfi_{operation} {offset}, {', '.join(registers)}{newline}")
+    return group_local_macros(lines, insert, newline, measure, "cfi_stack", (
+        (f"gas_cfi_{op}", CFI_STACK_MACRO.format(op=op, step=step), edits)
+        for op, (step, edits) in moves.items()
+    ))
+
+
 def group_local_macros(lines, insert, newline, measure, rule, groups):
     source = "".join(lines)
     definitions, cleanups, changes = [], [], {}
@@ -1191,6 +1232,11 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                 candidates[None].append((saving, edit))
     if cfi_runs and (not only_rules or "cfi_runs" in only_rules):
         if edit := group_cfi_runs(lines, visible, insert, newline, measure):
+            saving = measure("".join(lines[edit.start:edit.end])) - measure(edit.text)
+            if saving > 0:
+                candidates[None].append((saving, edit))
+    if cfi_runs and (not only_rules or "cfi_stack" in only_rules):
+        if edit := group_cfi_stack(lines, visible, insert, newline, measure):
             saving = measure("".join(lines[edit.start:edit.end])) - measure(edit.text)
             if saving > 0:
                 candidates[None].append((saving, edit))

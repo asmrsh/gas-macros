@@ -73,6 +73,27 @@ class MacroCLI(unittest.TestCase):
         self.assertIn(other, output)
         self.assertEqual(self.cli("scan", "--cfi-runs")["files"], [])
 
+    def test_cfi_stack_uses_one_unwind_directive_after_each_move(self):
+        pair = ("    pushq %rbx\n    .cfi_def_cfa_offset 16\n"
+                "    pushq %r12\n    .cfi_def_cfa_offset 24\n"
+                "    popq %r12\n    .cfi_def_cfa_offset 16\n"
+                "    popq %rbx\n    .cfi_def_cfa_offset 8\n")
+        unusual = pair.replace("offset 24", "offset 32").replace("offset 8", "offset 24")
+        commented = pair.replace("pushq %rbx", "pushq %rbx  # first saved register")
+        self.file.write_text(".text\n" + "".join(
+            f"routine_{i}:\n    .cfi_startproc\n{body}    ret\n    .cfi_endproc\n"
+            for i, body in enumerate([pair] * 10 + [unusual, commented])
+        ))
+        result, = self.cli("apply", "--comments", "--cfi-runs", "--only-rule", "cfi_stack")["files"]
+        self.assertEqual(result["rules"], {"cfi_stack": 1})
+        self.assertTrue(result["verified"])
+        source = self.file.read_text()
+        self.assertEqual(source.count("    gas_cfi_push 16, rbx, r12\n"), 10)
+        self.assertEqual(source.count("    gas_cfi_pop 16, r12, rbx\n"), 11)
+        self.assertIn(unusual, source)
+        self.assertIn("pushq %rbx  # first saved register", source)
+        self.assertEqual(self.cli("scan", "--cfi-runs", "--only-rule", "cfi_stack")["files"], [])
+
     def test_data_runs_can_emit_fills_and_wide_zeros_without_truncation(self):
         wide = "    .quad 0x123456789abcdef0, 0x123456789abcdef0, 0x123456789abcdef0\n"
         self.file.write_text('.section .rodata\n'
