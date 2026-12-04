@@ -119,6 +119,18 @@ def tracked(root):
         yield from (root / os.fsdecode(name) for name in result.stdout.split(b"\0") if name)
 
 
+def modified_paths(root):
+    if git(root, "rev-parse", "--is-inside-work-tree").returncode:
+        return set()
+    modified = set()
+    for options in ((), ("--cached",)):
+        result = git(root, "diff", *options, "--relative", "--name-only", "--no-renames", "-z", "--", ".")
+        if result.returncode:
+            raise ValueError(f"{root}: could not read Git changes\n{os.fsdecode(result.stderr).strip()}")
+        modified.update(root / os.fsdecode(name) for name in result.stdout.split(b"\0") if name)
+    return modified
+
+
 @cache
 def project_root(directory):
     result = git(directory, "rev-parse", "--show-toplevel")
@@ -1258,7 +1270,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("scan", "apply"))
     parser.add_argument("paths", nargs="*", type=Path, default=[Path(".")])
-    parser.add_argument("--workspace", action="store_true", help="scan the ASMR projects within the given directories")
+    parser.add_argument("--workspace", action="store_true", help="process the ASMR projects within the given directories")
     parser.add_argument("--encoding", help="measure with a tiktoken encoding (default: UTF-8 bytes)")
     parser.add_argument("--net-positive", action="store_true", help="keep only edits that pay for their macro definitions")
     parser.add_argument("--discover", type=int, default=0, metavar="N", help="show up to N recurring instruction templates")
@@ -1290,8 +1302,11 @@ def main():
     callers.add_argument("--callers", action="store_true",
                          help="verify input headers through their tracked assembly callers")
     args = parser.parse_intermixed_args()
-    if args.workspace and (args.mode != "scan" or args.unit):
-        parser.error("--workspace requires scan without --unit")
+    if args.workspace and args.unit:
+        parser.error("--workspace cannot be combined with --unit")
+    workspace_apply = args.workspace and args.mode == "apply"
+    if workspace_apply:
+        args.verify = args.installed_only = True
     if (args.local or args.api_check or args.callers) and args.mode == "scan":
         args.verify = True
     asmr = shutil.which(os.environ.get("ASMR_API", "asmr")) if args.api_check else None
@@ -1315,6 +1330,7 @@ def main():
                     if p.is_file() and not p.is_symlink() and p.suffix in SUFFIXES})
     if args.unit and (len(paths) != 1 or paths[0].suffix != ".inc" or not (args.verify or args.mode == "apply")):
         parser.error("--unit requires one .inc input and --verify or apply")
+    dirty = set().union(*(modified_paths(root) for root in roots)) if workspace_apply else set()
     units = [unit.resolve() for unit in args.unit] or [None]
     rules = tuple(templates())
     patterns = defaultdict(list) if args.discover > 0 else None
@@ -1381,6 +1397,9 @@ def main():
         return definitions_for({header}, root, project_includes(root)[0], extra)
 
     for path in paths:
+        if path in dirty:
+            skipped.append(str(path))
+            continue
         try:
             before = path.read_bytes().decode()
         except UnicodeDecodeError:
@@ -1503,6 +1522,8 @@ def main():
               "discovered": summary(patterns, args.discover, args.cross_project) if patterns is not None else []}
     if args.workspace:
         report["projects_scanned"] = len(roots)
+    if workspace_apply:
+        report["skipped_modified"] = sorted(str(path) for path in dirty.intersection(paths))
     if args.json:
         print(json.dumps(report, ensure_ascii=True, indent=2))
     else:
@@ -1512,6 +1533,8 @@ def main():
                 print(row["diff"], end="")
         scope = f'{report["projects_scanned"]} projects, ' if args.workspace else ""
         print(f'{args.mode}: {scope}{report["files_scanned"]} files, {len(results)} candidates, {report["saved"]} {report["unit"]} saved')
+        if workspace_apply and report["skipped_modified"]:
+            print(f'Skipped {len(report["skipped_modified"])} files with existing Git edits')
         if args.verify or args.mode == "apply":
             print(f'{len(verified)} verified files, {report["verified_saved"]} {report["unit"]} saved')
             if verified:

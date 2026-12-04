@@ -1152,7 +1152,39 @@ gas_equ ABI_, "SYS_MAP, 9", "RW, 1 | 2", "FLAGS, (1 << 5) | 2"
         self.assertEqual([Path(item["project"]) for item in report["files"]], [first, second])
         self.assertTrue(all(item["verified"] for item in report["files"]))
         self.assertTrue(all((directory / "source.inc").read_text() == SOURCE for directory in (first, second)))
-        self.assertIn("requires scan", self.cli("apply", "--workspace", succeeds=False))
+        self.assertIn("cannot be combined", self.cli("apply", "--workspace", "--unit", first / "caller.s",
+                                                   succeeds=False))
+
+    def test_workspace_apply_skips_existing_git_edits_and_missing_imports(self):
+        first, second, missing = (self.root / name for name in ("first", "second", "missing"))
+        for directory in (first, second, missing):
+            (directory / "include/gas-macros").mkdir(parents=True)
+            (directory / "asmr.toml").write_text(f'[package]\nname="{directory.name}"\n')
+            (directory / "source.inc").write_text(SOURCE)
+            if directory != missing:
+                for name in ("elf.inc", "equ.inc", "nop.inc"):
+                    (directory / "include/gas-macros" / name).symlink_to(HEADERS / "gas-macros" / name)
+        staged, unstaged = first / "staged.inc", second / "unstaged.inc"
+        staged.write_text(SOURCE)
+        unstaged.write_text(SOURCE)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "add", "."], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Macro Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qm", "fixtures"], cwd=self.root, check=True)
+        staged.write_text("# staged work\n" + SOURCE)
+        subprocess.run(["git", "add", str(staged)], cwd=self.root, check=True)
+        unstaged.write_text("# unstaged work\n" + SOURCE)
+        self.file = self.root
+        report = self.cli("apply", "--workspace")
+        self.assertEqual(report["projects_scanned"], 3)
+        self.assertEqual(report["skipped_modified"], [str(staged), str(unstaged)])
+        self.assertEqual([Path(item["project"]) for item in report["files"]], [first, second])
+        self.assertTrue(all(item["verified"] for item in report["files"]))
+        self.assertEqual(staged.read_text(), "# staged work\n" + SOURCE)
+        self.assertEqual(unstaged.read_text(), "# unstaged work\n" + SOURCE)
+        self.assertEqual((missing / "source.inc").read_text(), SOURCE)
+        self.assertIn("gas_nop5", (first / "source.inc").read_text())
+        self.assertIn("gas_nop5", (second / "source.inc").read_text())
 
     def test_inline_comments_survive_macro_rewrites(self):
         pushes = "    pushq %r12\n    pushq %r13\n    pushq %r14\n"

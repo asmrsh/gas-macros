@@ -144,6 +144,10 @@ With `--verify`, workspace scans verify a candidate header through every tracked
 same-project `.s` file that reaches it through literal `.include` directives.
 JSON reports list those units. Headers with no callers in the scan are checked
 on their own.
+Use `gas-macro apply --workspace DIRECTORY --net-positive --encoding o200k_base`
+to apply verified edits across projects. Workspace apply uses each project's
+available dependencies and skips source files with staged or unstaged Git edits.
+The JSON report lists skipped edits under `skipped_modified`.
 For selected headers, pass `--callers` to discover and verify their tracked
 assembly callers in the project. This also works with `apply`.
 When edits share a caller, the verifier also assembles that caller with all
