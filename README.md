@@ -115,4 +115,9 @@ body as a template. For example, after locking `linux::linux_syscall3`:
 gas-macro scan src/main.s --macro linux::linux_syscall3 --verify --diff
 ```
 
+Use `--locked` to discover linear templates from installed sparse exports in
+each project's lockfile. This works across projects without contacting the
+registry. If several packages define the same macro, name the provider with
+`--macro PACKAGE::MACRO`. Run `asmr sync` if a locked header is missing.
+
 To teach the CLI a new linear template, put `# gas-macro: match` directly above its GAS `.macro` in `include/gas-macros/`. The CLI matches the macro body itself and requires repeated symbol parameters to agree. A quoted parameter in the macro body matches one quoted GAS string. Constant batches use the `gas_equ` and `gas_enum` rules. Macro definitions, repeat bodies and conditional branches are opaque during scanning, except for a header's outer include guard.

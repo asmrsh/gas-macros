@@ -314,6 +314,53 @@ other:
         self.assertIn("export is not in asmr.reuse.lock", error)
         self.assertEqual(self.file.read_text(), old)
 
+    def test_discover_locked_macros_with_indexed_operands(self):
+        definition = (
+            ".macro copy_pair source, dest, length\n"
+            "    movq \\source, %rsi\n"
+            "    movq \\dest, %rdi\n"
+            "    movq \\length, %rdx\n"
+            ".endm\n"
+        )
+        providers = {
+            "memory/copy_pair": definition,
+            "memory/constant": ".equ constant, 3\n",
+            "memory/nonlinear": ".macro nonlinear\n.if 1\nnop\n.endif\n.endm\n",
+        }
+
+        def install_lock():
+            files = []
+            for name, data in providers.items():
+                header = self.root / ".asmr/include/asmr-reuse" / (name + ".inc")
+                header.parent.mkdir(parents=True, exist_ok=True)
+                header.write_text(data)
+                files.append({"kind": "inc", "name": name, "sha256": hashlib.sha256(data.encode()).hexdigest()})
+            (self.root / "asmr.reuse.lock").write_text(json.dumps({"files": files}))
+
+        install_lock()
+        original = ".text\n" + ("    movq 8(%r12,%r13,8), %rsi\n"
+                                 "    movq (%r14), %rdi\n"
+                                 "    movq $(4 + 8), %rdx\n") * 3 + "    ret\n"
+        self.file.write_text(original)
+        report = self.cli("scan", "--verify", "--locked")
+        self.assertEqual(report["files"][0]["rules"], {"copy_pair": 3})
+        self.assertEqual(report["verified_saved"], report["saved"])
+        self.assertEqual(self.file.read_text(), original)
+        self.cli("apply", "--locked")
+        self.assertEqual(self.file.read_text().count('copy_pair "8(%r12,%r13,8)", (%r14), "$(4 + 8)"'), 3)
+
+        self.file.write_text(original)
+        providers["other/copy_pair"] = definition
+        install_lock()
+        self.assertEqual(self.cli("scan", "--locked")["files"], [])
+        report = self.cli("scan", "--verify", "--locked", "--macro", "memory::copy_pair")
+        self.assertGreater(report["verified_saved"], 0)
+        header = self.root / ".asmr/include/asmr-reuse/memory/copy_pair.inc"
+        header.write_text(definition + "# modified locally\n")
+        error = self.cli("apply", "--locked", succeeds=False)
+        self.assertIn("macro does not match asmr.reuse.lock", error)
+        self.assertEqual(self.file.read_text(), original)
+
     def test_mmap_template_preserves_the_syscall(self):
         self.file.write_text("""
 .text

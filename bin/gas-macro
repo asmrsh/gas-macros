@@ -22,7 +22,10 @@ SYMBOL = r"[A-Za-z_.$][A-Za-z0-9_.$]*"
 INTEGER = r"[+-]?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)"
 IMMEDIATE = rf"(?:{INTEGER}|{SYMBOL})"
 REGISTER = r"%[a-z][a-z0-9]*"
-OPERAND = rf"(?:\${IMMEDIATE}|(?:{IMMEDIATE})?\({REGISTER}\)|{REGISTER}|{SYMBOL})"
+INDEX = rf"{REGISTER}(?:\s*,\s*[1248])?"
+ADDRESS = rf"(?:{IMMEDIATE})?\((?:{REGISTER}(?:\s*,\s*{INDEX})?|\s*,\s*{INDEX})\)"
+EXPRESSION = r"\([A-Za-z0-9_.$+*/<>&|~^ -]+\)"
+OPERAND = rf"(?:\$(?:{IMMEDIATE}|{EXPRESSION})|{ADDRESS}|{REGISTER}|{SYMBOL})"
 EQU = re.compile(rf"\.equ\s+({SYMBOL})\s*,\s*([A-Za-z0-9_ ().+*/<>&|~^-]+)")
 LITERAL_INCLUDE = re.compile(r'^([ \t]*\.include[ \t]+)"([^"\\\r\n]+)"(?=[ \t]*(?:#|$))', re.M)
 PACKAGE = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
@@ -157,6 +160,17 @@ def templates():
                 yield linear_template(lines, i + 1, f"gas-macros/{path.name}")
 
 
+def matching_declarations(lines, macro):
+    declaration = re.compile(rf"^\s*\.macro\s+{re.escape(macro)}(?:\s|$)")
+    return [i for i, line in enumerate(lines) if declaration.match(line)]
+
+
+def macro_argument(operand):
+    if not operand.startswith('"') and re.search(r"[,\s]", operand):
+        return f'"{operand}"'
+    return operand
+
+
 def locked_templates(specs, root, headers, extra):
     for spec in dict.fromkeys(specs):
         match = EXPORT.fullmatch(spec)
@@ -165,11 +179,28 @@ def locked_templates(specs, root, headers, extra):
         package, macro = match.groups()
         header = f"{SPARSE_PREFIX}{package}/{macro}.inc"
         lines = definitions_for({header}, root, headers, extra)[header].splitlines()
-        declaration = re.compile(rf"^\s*\.macro\s+{re.escape(macro)}(?:\s|$)")
-        starts = [i for i, line in enumerate(lines) if declaration.match(line)]
+        starts = matching_declarations(lines, macro)
         if len(starts) != 1:
             raise ValueError(f"{spec}: locked export must define one matching GAS macro")
         yield linear_template(lines, starts[0], header)
+
+
+def discover_locked_templates(root, headers, extra, excluded):
+    candidates = defaultdict(list)
+    for header in sorted(headers):
+        macro = Path(header).stem
+        if macro in excluded:
+            continue
+        lines = locked_source(root, header, headers, extra).splitlines()
+        starts = matching_declarations(lines, macro)
+        candidates[macro].extend((lines, start, header) for start in starts)
+    # A call must identify one provider without relying on include order.
+    for matches in candidates.values():
+        if len(matches) == 1:
+            try:
+                yield linear_template(*matches[0])
+            except ValueError:
+                continue
 
 
 def import_position(lines):
@@ -372,7 +403,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             else:
                 if aliases and (resolve is None or any(resolve().get(alias) != value for alias, value in aliases)):
                     continue
-                tail = ", ".join(captures[a] for a in args)
+                tail = ", ".join(macro_argument(captures[a]) for a in args)
                 groups[header].append((i, len(body), f"{name} {tail}".rstrip(), name))
         groups["gas-macros/branch.inc"].extend((i, length, text, name) for text, length, name in comparisons(visible, i))
         groups["gas-macros/equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
@@ -459,6 +490,18 @@ def locked_headers(root):
     return headers, "gas-macros" in record.get("versions", {})
 
 
+def locked_source(root, header, sparse, extra):
+    if header not in sparse:
+        raise ValueError(f"{header}: export is not in asmr.reuse.lock")
+    path = find_include(root, header, extra)
+    if path is None:
+        raise ValueError(f"{header}: run asmr sync to restore the locked macro")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != sparse[header]:
+        raise ValueError(f"{path}: macro does not match asmr.reuse.lock")
+    return data.decode()
+
+
 def definitions_for(headers, root, sparse, extra):
     definitions = {}
     pending = list(headers)
@@ -467,15 +510,7 @@ def definitions_for(headers, root, sparse, extra):
         if header in definitions:
             continue
         if header.startswith(SPARSE_PREFIX):
-            if header not in sparse:
-                raise ValueError(f"{header}: export is not in asmr.reuse.lock")
-            path = find_include(root, header, extra)
-            if path is None:
-                raise ValueError(f"{header}: run asmr sync to restore the locked macro")
-            data = path.read_bytes()
-            if hashlib.sha256(data).hexdigest() != sparse.get(header):
-                raise ValueError(f"{path}: macro does not match asmr.reuse.lock")
-            source = data.decode()
+            source = locked_source(root, header, sparse, extra)
             pending.extend(m[2] for m in LITERAL_INCLUDE.finditer(source)
                            if m[2].startswith(SPARSE_PREFIX))
         else:
@@ -613,6 +648,7 @@ def main():
     parser.add_argument("--verify", action="store_true", help="resolve constants and compare ELF in a read-only scan")
     parser.add_argument("--macro", metavar="PACKAGE::MACRO", action="append", default=[],
                         help="use an additional linear GAS macro from asmr.reuse.lock")
+    parser.add_argument("--locked", action="store_true", help="discover linear macros in installed locked exports")
     parser.add_argument("--stack", action="store_true", help="group pushes and pops into register-list macros")
     parser.add_argument("--args", action="store_true", help="group sequential SysV argument register copies")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
@@ -646,7 +682,11 @@ def main():
 
     @cache
     def project_rules(root):
-        return rules + tuple(locked_templates(args.macro, root, project_includes(root)[0], extra))
+        headers = project_includes(root)[0]
+        selected = rules + tuple(locked_templates(args.macro, root, headers, extra))
+        if args.locked:
+            selected += tuple(discover_locked_templates(root, headers, extra, {rule[0] for rule in selected}))
+        return selected
 
     for path in paths:
         try:
