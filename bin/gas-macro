@@ -111,6 +111,9 @@ CLEAR_QWORD = re.compile(rf"movq\s+\$0\s*,\s*((?:{IMMEDIATE})?\({REGISTER}\))")
 ASCIZ_LABEL = re.compile(rf'({SYMBOL}):\s*\.asciz\s+"([%.]?)([A-Za-z_][A-Za-z0-9_]*)"')
 QUAD_LIST = re.compile(r"\.quad\s+(.+)")
 INTEGER_DATA = re.compile(rf"(\.(?:byte|short|word|long|quad))\s+({INTEGER}(?:\s*,\s*{INTEGER})*)")
+DATA_WIDTH = {".byte": 1, ".short": 2, ".word": 2, ".long": 4, ".quad": 8}
+READ_ONLY_DATA = re.compile(r'\.section\s+\.rodata(?:\.[\w.$-]+)?(?:\s*,\s*"a[MS]*"(?:\s*,.*)?)?')
+SECTION_CHANGE = re.compile(r"\.(?:section|text|data|bss|pushsection|popsection|previous|subsection)(?:\s|;|$)")
 GLOBAL = re.compile(rf"\.glob(?:a)?l\s+({SYMBOL})")
 FUNCTION_SECTION = re.compile(rf'\.section\s+\.text\.({SYMBOL})\s*,\s*"ax"\s*,\s*@progbits')
 FUNCTION_TYPE = re.compile(rf"\.type\s+({SYMBOL})\s*,\s*@function")
@@ -744,14 +747,7 @@ def quad_tables(lines, start):
                 break
 
 
-def integer_data_runs(lines, start):
-    first = INTEGER_DATA.fullmatch(lines[start] or "")
-    if first is None:
-        return
-    directive = first[1]
-    previous = INTEGER_DATA.fullmatch(lines[start - 1] or "") if start else None
-    if previous is not None and previous[1] == directive:
-        return
+def integer_data_block(lines, start, directive):
     values = []
     end = start
     while end < len(lines):
@@ -760,13 +756,65 @@ def integer_data_runs(lines, start):
             break
         values.extend(value.strip() for value in line[2].split(","))
         end += 1
-    if end - start < 2:
-        return
+    return end, values
+
+
+def integer_data_text(directive, values):
     rows = textwrap.wrap(", ".join(values), width=80 - len(directive),
                          break_long_words=False, break_on_hyphens=False)
+    return [f"{directive} {row.removesuffix(',')}" for row in rows]
+
+
+def integer_data_runs(lines, start):
+    first = INTEGER_DATA.fullmatch(lines[start] or "")
+    if first is None:
+        return
+    directive = first[1]
+    previous = INTEGER_DATA.fullmatch(lines[start - 1] or "") if start else None
+    if previous is not None and previous[1] == directive:
+        return
+    end, values = integer_data_block(lines, start, directive)
+    rows = integer_data_text(directive, values)
     if len(rows) < end - start:
-        replacement = "\n".join(f"{directive} {row.removesuffix(',')}" for row in rows)
-        yield end - start, replacement, "integer_data_runs"
+        yield end - start, "\n".join(rows), "integer_data_runs"
+    if len(values) >= 3 and len(set(values)) == 1:
+        width = DATA_WIDTH[directive]
+        if values[0] == "0":
+            yield end - start, f".zero {len(values) * width}", "integer_data_runs"
+        elif width <= 4:
+            yield end - start, f".fill {len(values)}, {width}, {values[0]}", "integer_data_runs"
+
+
+def group_repeated_data(lines, visible, insert, newline, measure):
+    read_only = False
+    blocks = defaultdict(list)
+    i = insert
+    while i < len(lines):
+        current = visible[i] or ""
+        if SECTION_CHANGE.match(lines[i].strip()):
+            read_only = bool(READ_ONLY_DATA.fullmatch(current))
+        elif (read_only and i > insert and (label := re.fullmatch(rf"({SYMBOL}):", visible[i - 1] or ""))
+              and (first := INTEGER_DATA.fullmatch(current))):
+            end, values = integer_data_block(visible, i, first[1])
+            blocks[first[1], tuple(values)].append((label[1], i, end))
+            i = end
+            continue
+        i += 1
+    groups = []
+    seen = set()
+    for (directive, values), sites in blocks.items():
+        if len(sites) < 2:
+            continue
+        label = re.sub(r"[^a-zA-Z0-9_]+", "_", sites[0][0].lstrip("."))
+        name = f"gas_const_{label}"
+        if name in seen:
+            continue
+        seen.add(name)
+        body = "\n".join(f"    {row}" for row in integer_data_text(directive, values))
+        macro = f".macro {name}\n{body}\n.endm\n"
+        edits = {start: (end, f"    {name}{newline}") for _, start, end in sites}
+        groups.append((name, macro, edits))
+    return group_local_macros(lines, insert, newline, measure, "repeated_data", groups)
 
 
 def group_globals(lines, visible, newline):
@@ -978,7 +1026,8 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             strings=False, tables=False, cases=False, local_header=None, installed_header=None, preserve_comments=False,
             vary_targets=False, min_instructions=3, unmatched=False, only_rules=(), suggest_imports=False,
             globals_list=False, vary_immediates=False, context_includes=None, include_groups=(),
-            rust_call_aliases=False, rust_declarations=False, data_runs=False, cfi_runs=False):
+            rust_call_aliases=False, rust_declarations=False, data_runs=False, cfi_runs=False,
+            repeat_data=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -1135,6 +1184,11 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                 candidates[None].append((saving, edit))
     if cfi_runs and (not only_rules or "cfi_runs" in only_rules):
         if edit := group_cfi_runs(lines, visible, insert, newline, measure):
+            saving = measure("".join(lines[edit.start:edit.end])) - measure(edit.text)
+            if saving > 0:
+                candidates[None].append((saving, edit))
+    if repeat_data and (not only_rules or "repeated_data" in only_rules):
+        if edit := group_repeated_data(lines, visible, insert, newline, measure):
             saving = measure("".join(lines[edit.start:edit.end])) - measure(edit.text)
             if saving > 0:
                 candidates[None].append((saving, edit))
@@ -1777,6 +1831,8 @@ def main():
                         help="pack consecutive integer data directives of the same width")
     parser.add_argument("--cfi-runs", action="store_true",
                         help="group repeated stack unwind directives into local GAS macros")
+    parser.add_argument("--repeat-data", action="store_true",
+                        help="reuse exact repeated read-only integer tables through local GAS macros")
     parser.add_argument("--globals", action="store_true", help="group ELF function exports into GAS .globl lists")
     parser.add_argument("--rust-call-aliases", action="store_true",
                         help="shorten repeated direct calls to local Rust symbols with GAS aliases")
@@ -1970,7 +2026,7 @@ def main():
                                        context_includes=context_headers[root], include_groups=include_groups(root),
                                        rust_call_aliases=args.rust_call_aliases,
                                        rust_declarations=args.rust_declarations, data_runs=args.data_runs,
-                                       cfi_runs=args.cfi_runs)
+                                       cfi_runs=args.cfi_runs, repeat_data=args.repeat_data)
         if before != after and not (args.skip_failed and str(path) in failures):
             if args.skip_failed and args.net_positive:
                 try:

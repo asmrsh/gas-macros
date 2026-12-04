@@ -73,6 +73,40 @@ class MacroCLI(unittest.TestCase):
         self.assertIn(other, output)
         self.assertEqual(self.cli("scan", "--cfi-runs")["files"], [])
 
+    def test_data_runs_can_emit_fills_and_wide_zeros_without_truncation(self):
+        wide = "    .quad 0x123456789abcdef0, 0x123456789abcdef0, 0x123456789abcdef0\n"
+        self.file.write_text('.section .rodata\n'
+                             '    .long 3144134277, 3144134277, 3144134277\n'
+                             '.Lzeros:\n    .quad 0, 0, 0\n'
+                             '.Lwide:\n' + wide)
+        result, = self.cli("apply", "--data-runs", "--only-rule", "integer_data_runs")["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["rules"], {"integer_data_runs": 2})
+        output = self.file.read_text()
+        self.assertIn("    .fill 3, 4, 3144134277\n", output)
+        self.assertIn(".Lzeros:\n    .zero 24\n", output)
+        self.assertIn(wide, output)
+
+    def test_repeated_tables_keep_labels_sections_and_distinct_writable_storage(self):
+        row = "    .long 1779033703, 3144134277, 1013904242, 2773480762\n"
+        mutable = '.section .data.writable,"aw",@progbits\n.Lwritable:\n' + row
+        original = '.section .rodata.cst16,"aM",@progbits,16\n'
+        original += "".join(f".p2align 4\n.Lconstant{i}:\n{row}" for i in range(5))
+        original += mutable
+        original += '.text\n    leaq .Lconstant0(%rip), %rax\n    leaq .Lconstant4(%rip), %rdx\n    ret\n'
+        self.file.write_text(original)
+        result, = self.cli("apply", "--repeat-data", "--net-positive")["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["rules"], {"repeated_data": 1})
+        output = self.file.read_text()
+        self.assertEqual(output.count("    gas_const_Lconstant0\n"), 5)
+        self.assertEqual(output.count(row), 2)
+        self.assertIn(mutable, output)
+        for i in range(5):
+            self.assertIn(f".p2align 4\n.Lconstant{i}:\n", output)
+        self.assertIn("    leaq .Lconstant4(%rip), %rdx\n", output)
+        self.assertEqual(self.cli("scan", "--repeat-data")["files"], [])
+
     def test_data_runs_pack_integer_rows_without_crossing_layout_boundaries(self):
         self.file.write_text(
             ".section .rodata\n.Lfirst:\n"

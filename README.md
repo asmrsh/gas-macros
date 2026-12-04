@@ -225,7 +225,9 @@ with a shared symbol prefix and a fixed integer value. The native GAS `.irp`
 list keeps entry order and trailing zero sentinels without adding a header.
 Use `--data-runs` to pack consecutive integer literals with the same data
 directive into short rows. Labels, alignment directives and symbolic entries
-stay in place.
+stay in place. Uniform rows can use `.fill` or `.zero` when shorter.
+Use `--repeat-data` to emit identical labeled read-only tables through local
+GAS macros. Each table still emits its bytes at its original label.
 Use `--cfi-runs` to group adjacent CFA and saved-register directives into
 local GAS macros. Their positions relative to machine instructions stay the
 same, and ELF verification checks the emitted unwind records byte for byte.
