@@ -136,6 +136,9 @@ Run the CLI from this checkout with Python 3, Git and GNU binutils. It scans GNU
 ```
 
 Use `scan` for read-only suggestions. `--discover` reports repeated instruction sequences and sample locations for future macros. `--json` reports per-file savings, the cost of reading the referenced macro definitions once, and verification results when requested.
+With `--suggest-imports --json`, `suggested_import_stats` counts selected matches
+and changed files for each missing export. It estimates source savings including
+the sparse include line, before accounting for the macro definition and verification.
 Use `scan --workspace DIRECTORY` to find projects by `asmr.toml` and scan
 them together. It skips hidden directories and common build or vendor trees.
 Discovery stops at each project root and uses its normal assembly file

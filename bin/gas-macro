@@ -1518,7 +1518,7 @@ def main():
                     failures[str(path)] = str(error)
                     continue
             plans.append((path, root, before, after, edits))
-            if args.net_positive:
+            if args.net_positive or args.suggest_imports:
                 renderers[path] = render
     if args.net_positive:
         plans = positive_net_plans(plans, renderers, definition_group, measure)
@@ -1594,7 +1594,7 @@ def main():
         for path, _, before, after, _ in plans:
             write_file(path, before, after)
     results = []
-    suggested_imports = defaultdict(set)
+    import_stats = defaultdict(dict)
     used_sparse_exports = defaultdict(set)
     for path, root, before, after, edits in plans:
         row = {"path": str(path), "project": str(root), "saved": measure(before) - measure(after),
@@ -1602,9 +1602,18 @@ def main():
                "rules": dict(Counter(e.rule for e in edits))}
         if path in caller_units:
             row["units"] = [str(unit) for unit in caller_units[path]]
-        if imports := {edit.required_export for edit in edits if edit.required_export}:
+        imports = defaultdict(list)
+        for edit in edits:
+            if edit.required_export:
+                imports[edit.required_export].append(edit)
+        if imports:
             row["required_imports"] = sorted(imports)
-            suggested_imports[str(root)].update(imports)
+            project_stats = import_stats[str(root)]
+            for export, replacements in imports.items():
+                stats = project_stats.setdefault(export, {"files": 0, "matches": 0, "source_saved": 0})
+                stats["files"] += 1
+                stats["matches"] += len(replacements)
+                stats["source_saved"] += measure(before) - measure(renderers[path](replacements))
         if path in verified:
             used = {edit.sparse_export for edit in edits if edit.sparse_export}
             if used:
@@ -1631,7 +1640,8 @@ def main():
     if workspace_apply:
         report["skipped_modified"] = sorted(str(path) for path in dirty.intersection(paths))
     if args.suggest_imports:
-        report["suggested_imports"] = {root: sorted(exports) for root, exports in suggested_imports.items()}
+        report["suggested_imports"] = {root: sorted(exports) for root, exports in import_stats.items()}
+        report["suggested_import_stats"] = import_stats
     if used_sparse_exports:
         report["used_sparse_exports"] = {root: sorted(exports) for root, exports in used_sparse_exports.items()}
     if args.json:
@@ -1653,7 +1663,7 @@ def main():
             print(f'After reading their macro definitions once: {report["net_saved"]:+d} {report["unit"]} saved')
         for failure in failures.values():
             print(failure, file=sys.stderr)
-        for project, exports in suggested_imports.items():
+        for project, exports in import_stats.items():
             print(f'{project}: review imports with asmr reuse plan --brief {" ".join(sorted(exports))}')
         for item in report["discovered"]:
             scope = f' across {item["projects"]} projects' if "projects" in item else ""
