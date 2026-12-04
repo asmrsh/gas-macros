@@ -222,9 +222,8 @@ demo:
 msg:
     .ascii "a,b\n\"quoted\""
 .equ msg_len, . - msg
-other:
-    .asciz "with NUL"
-.equ other_len, . - other
+other: .asciz "with NUL"
+.equ other_len,.-other
 """.lstrip())
         result = self.cli("apply", "-I", HEADERS)
         self.assertEqual(result["files"][0]["rules"], {"gas_ascii_len": 1, "gas_asciz_len": 1})
@@ -504,7 +503,7 @@ other:
 
     def test_discover_locked_macros_with_indexed_operands(self):
         definition = (
-            ".macro copy_pair source, dest, length\n"
+            ".macro copy_pair source:req, dest:req, length=8\n"
             "    movq \\source, %rsi\n"
             "    movq \\dest, %rdi\n"
             "    movq \\length, %rdx\n"
@@ -548,6 +547,32 @@ other:
         error = self.cli("apply", "--locked", succeeds=False)
         self.assertIn("macro does not match asmr.reuse.lock", error)
         self.assertEqual(self.file.read_text(), original)
+
+    def test_locked_data_macro_accepts_inline_labels(self):
+        definition = ('.macro digits label=.Ldefault\n'
+                      '\\label:\n'
+                      '    .ascii "0123456789abcdef two words"\n'
+                      '.endm\n')
+        key = "tables/digits"
+        header = self.root / ".asmr/include/asmr-reuse" / (key + ".inc")
+        header.parent.mkdir(parents=True)
+        header.write_text(definition)
+        (self.root / "asmr.reuse.lock").write_text(json.dumps({"files": [
+            {"kind": "inc", "name": key, "sha256": hashlib.sha256(definition.encode()).hexdigest()},
+        ]}))
+        directive = '.ascii "0123456789abcdef two words"\n'
+        different = 'different: .ascii "0123456789abcdef two  words"\n'
+        self.file.write_text(".section .rodata\n"
+                             + "first: " + directive
+                             + "second:\n    " + directive
+                             + "third: " + directive
+                             + different)
+        report = self.cli("apply", "--locked")
+        self.assertEqual(report["files"][0]["rules"], {"digits": 3})
+        self.assertGreater(report["verified_saved"], 0)
+        output = self.file.read_text()
+        self.assertIn("digits first\ndigits second\ndigits third\n", output)
+        self.assertIn(different, output)
 
     def test_discover_with_register_families(self):
         before = """.text

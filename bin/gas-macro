@@ -20,6 +20,11 @@ LIBRARY = Path(__file__).resolve().parents[1] / "include" / "gas-macros"
 SUFFIXES = {".s", ".inc"}
 IGNORED = {"build", "dist", "target", "vendor", "node_modules", "__pycache__"}
 SYMBOL = r"[A-Za-z_.$][A-Za-z0-9_.$]*"
+PARAMETER = r"[A-Za-z_][A-Za-z0-9_]*"
+PARAM_DECL = re.compile(rf"({PARAMETER})(?::req|=[.$%A-Za-z0-9_+-]*)?")
+PARAM_USE = re.compile(rf'\\({PARAMETER})|"\\({PARAMETER})"')
+INLINE_LABEL = re.compile(rf"((?:{SYMBOL}|[0-9]+|\\{PARAMETER}):)[ \t]*(\S.*)")
+LENGTH_EQU = re.compile(rf"(\.equ\s+[^,]+,)\s*\.\s*-\s*({SYMBOL}|\\{PARAMETER})")
 INTEGER = r"[+-]?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)"
 CHAR_IMMEDIATE = r"'(?:(?!['\\])[ -~]|\\[tnr\\'])'"
 FIXED_IMMEDIATE = rf"\$(?:{INTEGER}|{CHAR_IMMEDIATE})"
@@ -115,13 +120,13 @@ def whitespace_pattern(text):
     instruction = text[:1].isalpha()
     operand = BRANCH_TARGET if re.match(r"j(?:e|ne)\s", text) else (OPERAND if instruction else SYMBOL)
     immediates = rf"|{FIXED_IMMEDIATE}(?=\s*(?:,|$))" if instruction else ""
-    pieces = rf'("\\[a-zA-Z_]\w*"|\\[a-zA-Z_]\w*|\\\(\)|\s+|,{immediates})'
+    pieces = rf'("\\[a-zA-Z_]\w*"|"(?:[^"\\]|\\.)*"|\\[a-zA-Z_]\w*|\\\(\)|\s+|,{immediates})'
     for part in re.split(pieces, text):
         if part == r"\()":
             continue
-        if part.startswith(('"\\', "\\")):
-            quoted = part.startswith('"')
-            name = part[2:-1] if quoted else part[1:]
+        if match := PARAM_USE.fullmatch(part):
+            quoted = match[2] is not None
+            name = match[2] if quoted else match[1]
             argument = r'"(?:[^"\\]|\\.)*"' if quoted else operand
             pattern.append(rf"(?P<{name}>{argument})" if name not in bound else rf"(?P={name})")
             bound.add(name)
@@ -161,13 +166,26 @@ def linear_template(lines, start, header):
         raise ValueError(f"{header}: expected .macro declaration")
     end = next((i for i in range(start + 1, len(lines)) if lines[i].strip() == ".endm"), len(lines))
     statements = lines[start + 1:end]
-    args = re.split(r"[,\s]+", declaration[2]) if len(declaration) == 3 else []
     if end == len(lines) or not statements or any(OPEN.match(s.strip()) or not s.strip() for s in statements):
         raise ValueError(f"{header}: template must have a linear, nonempty body")
-    body = [whitespace_pattern(s) for s in statements]
-    if set(args) != {name for pattern, fixed in body for name in pattern.groupindex if name not in fixed}:
+    parameters = re.split(r"[,\s]+", declaration[2].strip()) if len(declaration) == 3 else []
+    args = []
+    for parameter in parameters:
+        if (match := PARAM_DECL.fullmatch(parameter)) is None:
+            raise ValueError(f"{header}: unsupported template parameter {parameter!r}")
+        args.append(match[1])
+    body = [whitespace_pattern(part) for s in statements for part in split_statements(s.strip())]
+    captured = {name for pattern, fixed in body for name in pattern.groupindex if name not in fixed}
+    if len(args) != len(captured) or set(args) != captured:
         raise ValueError(f"{header}: template arguments must be simple operands or quoted strings")
     return declaration[1], args, body, header
+
+
+def split_statements(line):
+    if equation := LENGTH_EQU.fullmatch(line or ""):
+        return (f"{equation[1]} . - {equation[2]}",)
+    match = INLINE_LABEL.fullmatch(line or "")
+    return match.groups() if match else (line,)
 
 
 def templates():
@@ -509,17 +527,25 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
     for header in imported:
         if projection and header.startswith("gas-macros/"):
             available.update(projection(header))
+    # Linear templates match statements. Edits still claim complete source lines.
+    statements = []
+    offsets = [0]
+    for line in visible:
+        statements.extend(split_statements(line))
+        offsets.append(len(statements))
+    line_at = {offset: i for i, offset in enumerate(offsets)}
     groups = defaultdict(list)
     for i, clean in enumerate(visible):
         if not clean:
             continue
         for name, args, body, header in rules:
-            window = visible[i:i + len(body)]
-            if len(window) != len(body):
+            start = offsets[i]
+            last = start + len(body)
+            if last not in line_at:
                 continue
             captures = {}
             aliases = []
-            for (pattern, fixed), line in zip(body, window):
+            for (pattern, fixed), line in zip(body, statements[start:last]):
                 match = pattern.fullmatch(line or "")
                 if not match:
                     break
@@ -540,7 +566,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                 if aliases and (resolve is None or any(resolve().get(alias) != value for alias, value in aliases)):
                     continue
                 tail = ", ".join(macro_argument(captures[a]) for a in args)
-                groups[header].append((i, len(body), f"{name} {tail}".rstrip(), name))
+                groups[header].append((i, line_at[last] - i, f"{name} {tail}".rstrip(), name))
         groups["gas-macros/branch.inc"].extend((i, length, text, name) for text, length, name in comparisons(visible, i))
         groups["gas-macros/equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
         if stack:
