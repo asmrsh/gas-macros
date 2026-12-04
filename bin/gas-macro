@@ -49,6 +49,7 @@ WS_BRANCHES = {
 }
 STACK = re.compile(r"(pushq|popq)\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))")
 ARG_MOVE = re.compile(r"movq\s+%(rdi|rsi|rdx|rcx|r8|r9)\s*,\s*%(r(?:ax|bx|cx|dx|si|di|sp|bp|[89]|1[0-5]))")
+CLEAR_QWORD = re.compile(rf"movq\s+\$0\s*,\s*((?:{IMMEDIATE})?\({REGISTER}\))")
 ARG_REGISTERS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 RIP = re.compile(rf"{SYMBOL}(?=\(%rip\))")
 GPR_VARIANTS = (
@@ -370,6 +371,19 @@ def stack_runs(lines, start):
         yield len(registers), f"{name} " + ", ".join(registers), name
 
 
+def clear_qwords(lines, start):
+    if start and CLEAR_QWORD.fullmatch(lines[start - 1] or ""):
+        return
+    addresses = []
+    for i in range(start, len(lines)):
+        match = CLEAR_QWORD.fullmatch(lines[i] or "")
+        if not match:
+            break
+        addresses.append(match[1])
+    if len(addresses) >= 3:
+        yield len(addresses), "gas_clear_qwords " + ", ".join(addresses), "gas_clear_qwords"
+
+
 def saved_arguments(lines, start):
     destinations = []
     for source, line in zip(ARG_REGISTERS, lines[start:start + len(ARG_REGISTERS)]):
@@ -409,7 +423,7 @@ def select_intervals(candidates):
 
 
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
-            sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None):
+            sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -461,6 +475,8 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         groups["gas-macros/equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
         if stack:
             groups["gas-macros/stack.inc"].extend((i, length, text, name) for length, text, name in stack_runs(visible, i))
+        if clear:
+            groups["gas-macros/clear.inc"].extend((i, length, text, name) for length, text, name in clear_qwords(visible, i))
     if arguments:
         arguments_view = visible.copy()
         for index, (instruction, _, _) in argument_notes.items():
@@ -725,6 +741,7 @@ def main():
     parser.add_argument("--locked", action="store_true", help="discover linear macros in installed locked exports")
     parser.add_argument("--stack", action="store_true", help="group pushes and pops into register-list macros")
     parser.add_argument("--args", action="store_true", help="group sequential SysV argument register copies")
+    parser.add_argument("--clear", action="store_true", help="group consecutive qword stores of zero")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     parser.add_argument("--unit", type=Path, action="append", default=[],
                         help="verify a header through a GAS source that directly includes it (repeatable)")
@@ -795,7 +812,7 @@ def main():
         root = root_for_file()
         after, edits = rewrite(before, project_rules(root), measure, patterns, path, resolver, args.stack,
                                args.args, *project_includes(root), vary_registers=args.vary_registers,
-                               projection=lambda header: projection(root, header))
+                               projection=lambda header: projection(root, header), clear=args.clear)
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))
     verified = set()

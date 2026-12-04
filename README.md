@@ -47,6 +47,11 @@ order. Pass bare destination register names, as with `gas_push`. Use `--args`
 in the scanner to find and verify equivalent `movq` sequences. Inline notes
 move above the macro call with the original destination register next to each note.
 
+`gas-macros/clear.inc` provides `gas_clear_qwords count(%rip), 8(%rsp), (%rdi)`.
+It stores a zero qword at each address in order and preserves registers and
+flags. Pass `--clear` to scan or apply verified replacements for consecutive
+zero stores to RIP-relative and single-register addresses.
+
 `gas-macros/mmap.inc` provides `gas_mmap_rw length` for a private anonymous
 read/write mapping on Linux x86-64. Pass a byte length such as `$4096` or
 `%rbx`. The operand must be independent of `%rax` and `%rdi`. Check the raw

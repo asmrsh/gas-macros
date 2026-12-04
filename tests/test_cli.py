@@ -294,6 +294,18 @@ other:
         self.assertEqual(report["files"][0]["rules"], {"gas_enum": 4})
         self.assertIn('.include "asmr-reuse/gas-macros/gas_enum.inc"', self.file.read_text())
 
+    def test_clear_qwords_preserves_store_order_and_addresses(self):
+        untouched = "    movq $1, (%rdi)\n    movq $0, (%rdi,%rcx,8)\n    movq $0, %rax\n"
+        stores = "    movq $0, counter(%rip)\n    movq $0, -8(%rsp)\n    movq $0, (%rdi)\n"
+        self.file.write_text(".text\n" + untouched + stores * 3 + "    ret\n")
+        self.assertEqual(self.cli("scan")["files"], [])
+        report = self.cli("apply", "--clear", "-I", HEADERS)
+        self.assertEqual(report["files"][0]["rules"], {"gas_clear_qwords": 1})
+        output = self.file.read_text()
+        self.assertIn(untouched, output)
+        self.assertIn("gas_clear_qwords " + ", ".join(["counter(%rip), -8(%rsp), (%rdi)"] * 3), output)
+        self.assertEqual(self.cli("scan", "--clear")["files"], [])
+
     def test_argument_copies_preserve_order_and_register_count(self):
         sources = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
         groups = (("rsi", "rdi"), ("r12", "r13", "r14"), ("rbx", "r12", "r13", "r14"),
