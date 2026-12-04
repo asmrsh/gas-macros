@@ -409,7 +409,7 @@ def select_intervals(candidates):
 
 
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
-            sparse=None, gas_sparse=False, whole=False, vary_registers=False):
+            sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -417,6 +417,10 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
     if found is not None:
         discover(visible, path, found, vary_registers)
     imported = {m[2] for line in visible if line and (m := LITERAL_INCLUDE.fullmatch(line))}
+    available = imported.copy()
+    for header in imported:
+        if projection and header.startswith("gas-macros/"):
+            available.update(projection(header))
     groups = defaultdict(list)
     seen_text = False
     for i, clean in enumerate(visible):
@@ -470,20 +474,22 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         result = list(lines)
         for edit in sorted(edits, key=lambda e: e.start, reverse=True):
             result[edit.start:edit.end] = [edit.text]
-        headers = sorted({e.header for e in edits} - imported)
+        headers = sorted({e.header for e in edits} - available)
         result[insert:insert] = [f'.include "{header}"{newline}' for header in headers]
         return "".join(result)
 
     newline = "\r\n" if "\r\n" in src and "\n" not in src.replace("\r\n", "") else "\n"
     candidates = defaultdict(list)
     for header, matches in groups.items():
+        gas_header = header.startswith("gas-macros/")
+        projected = projection and gas_header and projection(header)
         for start, size, replacement, rule in matches:
             include = header
             locked = f"{SPARSE_PREFIX}gas-macros/{rule}.inc"
-            if gas_sparse and header.startswith("gas-macros/") and header not in imported:
+            if projected or (gas_sparse and gas_header and header not in imported):
                 if locked in sparse:
                     include = locked
-                elif not whole:
+                elif projected or not whole:
                     continue
             end = start + size
             indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())]
@@ -533,6 +539,19 @@ def find_include(root, name, extra):
         if path.is_file():
             return path
     return None
+
+
+def projected_exports(root, header, extra):
+    path = find_include(root, header, extra)
+    if path is None or path != root / ".asmr/include" / header:
+        return ()
+    includes = []
+    for line in path.read_text().splitlines():
+        match = LITERAL_INCLUDE.fullmatch(line.strip())
+        if not match or not match[2].startswith(SPARSE_PREFIX):
+            return ()
+        includes.append(match[2])
+    return tuple(includes)
 
 
 def locked_headers(root):
@@ -745,6 +764,10 @@ def main():
             selected += tuple(discover_locked_templates(root, headers, extra, {rule[0] for rule in selected}))
         return selected
 
+    @cache
+    def projection(root, header):
+        return projected_exports(root, header, extra)
+
     for path in paths:
         try:
             before = path.read_bytes().decode()
@@ -771,7 +794,8 @@ def main():
         resolver = resolve if args.verify or args.mode == "apply" else None
         root = root_for_file()
         after, edits = rewrite(before, project_rules(root), measure, patterns, path, resolver, args.stack,
-                               args.args, *project_includes(root), vary_registers=args.vary_registers)
+                               args.args, *project_includes(root), vary_registers=args.vary_registers,
+                               projection=lambda header: projection(root, header))
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))
     verified = set()

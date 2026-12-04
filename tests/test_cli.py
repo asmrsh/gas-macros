@@ -258,6 +258,42 @@ other:
         self.assertIn("macro does not match asmr.reuse.lock", error)
         self.assertEqual(self.file.read_text(), original)
 
+    def test_projected_header_only_provides_its_selected_exports(self):
+        include = self.root / ".asmr/include"
+        (include / "gas-macros").mkdir(parents=True)
+        sparse = include / "asmr-reuse/gas-macros"
+        sparse.mkdir(parents=True)
+        (include / "gas-macros/equ.inc").write_text('.include "asmr-reuse/gas-macros/gas_equ.inc"\n')
+        definitions = (HEADERS / "gas-macros/equ.inc").read_text()
+        files = []
+
+        def lock_export(name):
+            start = definitions.index(f".macro {name} ")
+            end = definitions.index(".endm\n", start) + len(".endm\n")
+            data = definitions[start:end].encode()
+            (sparse / f"{name}.inc").write_bytes(data)
+            files.append({"kind": "inc", "name": f"gas-macros/{name}", "sha256": hashlib.sha256(data).hexdigest()})
+            (self.root / "asmr.reuse.lock").write_text(json.dumps({
+                "versions": {"gas-macros": "0.1.9"}, "files": files,
+            }))
+
+        lock_export("gas_equ")
+        original = '.include "gas-macros/equ.inc"\n' + "".join(
+            f".equ {prefix}_{name}, {value}\n"
+            for prefix, first in (("DEMO", 1), ("OTHER", 10), ("NEXT", 20), ("LAST", 30))
+            for value, name in enumerate(("ONE", "TWO", "THREE", "FOUR"), first)
+        )
+        self.file.write_text(original)
+        report = self.cli("scan", "--verify", "--diff")
+        self.assertEqual(report["files"][0]["rules"], {"gas_equ": 4})
+        self.assertTrue(report["files"][0]["verified"])
+        self.assertNotIn('+.include "asmr-reuse/gas-macros/gas_equ.inc"', report["files"][0]["diff"])
+
+        lock_export("gas_enum")
+        report = self.cli("apply")
+        self.assertEqual(report["files"][0]["rules"], {"gas_enum": 4})
+        self.assertIn('.include "asmr-reuse/gas-macros/gas_enum.inc"', self.file.read_text())
+
     def test_argument_copies_preserve_order_and_register_count(self):
         sources = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
         groups = (("rsi", "rdi"), ("r12", "r13", "r14"), ("rbx", "r12", "r13", "r14"),

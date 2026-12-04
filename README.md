@@ -124,6 +124,8 @@ Use `--locked` to discover linear templates from installed sparse exports in
 each project's lockfile. This works across projects without contacting the
 registry. If several packages define the same macro, name the provider with
 `--macro PACKAGE::MACRO`. Run `asmr sync` if a locked header is missing.
+For ASMR-generated compatibility headers, the scanner checks which sparse
+exports the header includes and imports additional locked exports as needed.
 Use `asmr reuse match --macros local.inc` to look for identical definitions
 published under other names on a registry with macro fingerprints.
 
