@@ -97,6 +97,7 @@ ARG_MOVE = re.compile(r"movq\s+%(rdi|rsi|rdx|rcx|r8|r9)\s*,\s*%(r(?:ax|bx|cx|dx|
 CLEAR_QWORD = re.compile(rf"movq\s+\$0\s*,\s*((?:{IMMEDIATE})?\({REGISTER}\))")
 ASCIZ_LABEL = re.compile(rf'({SYMBOL}):\s*\.asciz\s+"([%.]?)([A-Za-z_][A-Za-z0-9_]*)"')
 QUAD_LIST = re.compile(r"\.quad\s+(.+)")
+INTEGER_DATA = re.compile(rf"(\.(?:byte|short|word|long|quad))\s+({INTEGER}(?:\s*,\s*{INTEGER})*)")
 GLOBAL = re.compile(rf"\.glob(?:a)?l\s+({SYMBOL})")
 FUNCTION_SECTION = re.compile(rf'\.section\s+\.text\.({SYMBOL})\s*,\s*"ax"\s*,\s*@progbits')
 FUNCTION_TYPE = re.compile(rf"\.type\s+({SYMBOL})\s*,\s*@function")
@@ -730,6 +731,31 @@ def quad_tables(lines, start):
                 break
 
 
+def integer_data_runs(lines, start):
+    first = INTEGER_DATA.fullmatch(lines[start] or "")
+    if first is None:
+        return
+    directive = first[1]
+    previous = INTEGER_DATA.fullmatch(lines[start - 1] or "") if start else None
+    if previous is not None and previous[1] == directive:
+        return
+    values = []
+    end = start
+    while end < len(lines):
+        line = INTEGER_DATA.fullmatch(lines[end] or "")
+        if line is None or line[1] != directive:
+            break
+        values.extend(value.strip() for value in line[2].split(","))
+        end += 1
+    if end - start < 2:
+        return
+    rows = textwrap.wrap(", ".join(values), width=80 - len(directive),
+                         break_long_words=False, break_on_hyphens=False)
+    if len(rows) < end - start:
+        replacement = "\n".join(f"{directive} {row.removesuffix(',')}" for row in rows)
+        yield end - start, replacement, "integer_data_runs"
+
+
 def group_globals(lines, visible, newline):
     declarations = {}
     for i in range(1, len(lines) - 1):
@@ -908,7 +934,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             strings=False, tables=False, cases=False, local_header=None, installed_header=None, preserve_comments=False,
             vary_targets=False, min_instructions=3, unmatched=False, only_rules=(), suggest_imports=False,
             globals_list=False, vary_immediates=False, context_includes=None, include_groups=(),
-            rust_call_aliases=False, rust_declarations=False):
+            rust_call_aliases=False, rust_declarations=False, data_runs=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -998,6 +1024,8 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             groups[None].extend((i, length, text, name) for length, text, name in string_tables(visible, i))
         if tables:
             groups[None].extend((i, length, text, name) for length, text, name in quad_tables(visible, i))
+        if data_runs:
+            groups[None].extend((i, length, text, name) for length, text, name in integer_data_runs(visible, i))
     if arguments:
         arguments_view = visible.copy()
         for index, (instruction, _, _) in argument_notes.items():
@@ -1696,6 +1724,8 @@ def main():
     parser.add_argument("--clear", action="store_true", help="group consecutive qword stores of zero")
     parser.add_argument("--strings", action="store_true", help="group repeated labeled strings with a GAS .irp")
     parser.add_argument("--tables", action="store_true", help="group repeated symbol tables with a GAS .irp")
+    parser.add_argument("--data-runs", action="store_true",
+                        help="pack consecutive integer data directives of the same width")
     parser.add_argument("--globals", action="store_true", help="group ELF function exports into GAS .globl lists")
     parser.add_argument("--rust-call-aliases", action="store_true",
                         help="shorten repeated direct calls to local Rust symbols with GAS aliases")
@@ -1888,7 +1918,7 @@ def main():
                                        globals_list=args.globals, vary_immediates=args.vary_immediates,
                                        context_includes=context_headers[root], include_groups=include_groups(root),
                                        rust_call_aliases=args.rust_call_aliases,
-                                       rust_declarations=args.rust_declarations)
+                                       rust_declarations=args.rust_declarations, data_runs=args.data_runs)
         if before != after and not (args.skip_failed and str(path) in failures):
             if args.skip_failed and args.net_positive:
                 try:

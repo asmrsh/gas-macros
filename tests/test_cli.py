@@ -55,6 +55,26 @@ class MacroCLI(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         return result.stderr
 
+    def test_data_runs_pack_integer_rows_without_crossing_layout_boundaries(self):
+        self.file.write_text(
+            ".section .rodata\n.Lfirst:\n"
+            "    .byte -1\n    .byte 0x20, +2\n"
+            ".p2align 4\n.Lsecond:\n"
+            "    .long 8\n    .long 0b100\n"
+            "    .quad external\n    .quad 7\n    .quad 8\n"
+            "    .byte 9 # units\n    .byte 10\n"
+            "    .if 0\n    .byte 11\n    .byte 12\n    .endif\n"
+        )
+        result, = self.cli("apply", "--data-runs", "--only-rule", "integer_data_runs")["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["rules"], {"integer_data_runs": 3})
+        output = self.file.read_text()
+        self.assertIn("    .byte -1, 0x20, +2\n.p2align 4\n.Lsecond:\n", output)
+        self.assertIn("    .long 8, 0b100\n    .quad external\n    .quad 7, 8\n", output)
+        self.assertIn("    .byte 9 # units\n    .byte 10\n", output)
+        self.assertIn("    .if 0\n    .byte 11\n    .byte 12\n    .endif\n", output)
+        self.assertEqual(self.cli("scan", "--data-runs")["files"], [])
+
     def test_rust_call_aliases_keep_symbols_and_skip_public_or_indirect_calls(self):
         private = "_RNvNtCs20BMoXMH99Z_6blake35sse4117compress_in_place"
         public = "_RNvNtCs20BMoXMH99Z_6blake34sse217compress_in_place"

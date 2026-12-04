@@ -223,6 +223,9 @@ rewrite keeps the label names and adds no macro header dependency.
 Use `--tables` to group consecutive `.quad` symbol lists and symbol/integer pairs
 with a shared symbol prefix and a fixed integer value. The native GAS `.irp`
 list keeps entry order and trailing zero sentinels without adding a header.
+Use `--data-runs` to pack consecutive integer literals with the same data
+directive into short rows. Labels, alignment directives and symbolic entries
+stay in place.
 Use `--globals` to group public COMDAT declarations or compiler-generated
 per-function ELF declarations into native `.globl` lists.
 This rule preserves the entry labels and declarations. Its ELF check compares
