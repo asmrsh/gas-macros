@@ -162,6 +162,10 @@ Use `scan --suggest-imports` to see matching bundled templates that need a
 sparse import. The report groups exact export names by project and marks
 their replacements as unverified. Check the exports with `asmr reuse plan`
 before adding them, then rerun the verified scan with the installed headers.
+The verified JSON report lists the direct sparse exports selected by
+replacements in `used_sparse_exports`, including already visible imports.
+Use the list to narrow a trial batch of imports. Existing code can use other
+exports independently of the reported replacements.
 For selected headers, pass `--callers` to discover and verify their tracked
 assembly callers in the project. This also works with `apply`.
 When edits share a caller, the verifier also assembles that caller with all

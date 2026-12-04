@@ -583,6 +583,8 @@ other: .asciz "with NUL"
         report = self.cli("apply", "--locked")
         self.assertEqual(report["files"][0]["rules"], {"std_write": 2})
         self.assertTrue(report["files"][0]["verified"])
+        self.assertEqual(report["files"][0]["used_sparse_exports"], [export])
+        self.assertEqual(report["used_sparse_exports"], {str(self.root): [export]})
         self.assertIn("    std_write $2, message, $4\n" * 2 + unrelated, self.file.read_text())
 
         overridden = prefix + ".equ LINUX_WRITE, 2\n" + literal * 2
@@ -597,6 +599,8 @@ other: .asciz "with NUL"
         report = self.cli("apply", "--macro", export)
         self.assertEqual(report["files"][0]["rules"], {"std_write": 2})
         self.assertTrue(report["files"][0]["verified"])
+        self.assertEqual(report["files"][0]["used_sparse_exports"], [export])
+        self.assertEqual(self.file.read_text().count('.include "asmr-reuse/std/std_write.inc"'), 1)
 
         public = prefix + ".globl LINUX_WRITE\n" + literal * 2
         self.file.write_text(public)
