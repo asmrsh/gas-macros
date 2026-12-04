@@ -60,6 +60,18 @@ Use `b`, `w`, `l` or `q` for the operand width.
     gas_je_any b, %al, .Lspace, $' ', $'\t', $'\n', $'\r'
 ```
 
+Install just one macro with ASMR. From 0.1.7, the generated headers for the
+COMDAT aliases include their underlying macro definitions.
+
+```sh
+asmr reuse add gas-macros::gas_comdat
+```
+
+```asm
+.include "asmr-reuse/gas-macros/gas_comdat.inc"
+gas_comdat example
+```
+
 ## Find and apply macros
 
 Run the CLI from this checkout with Python 3, Git and GNU binutils. It scans GNU as `.s` and `.inc` files. The optional `--encoding` flag uses `tiktoken`. Without it, the tool measures UTF-8 bytes. Verified scans and `apply` use GNU as to resolve named constants such as `.equ` and `gas_equ` values when matching fixed immediate operands.
