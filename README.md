@@ -115,6 +115,10 @@ Run the CLI from this checkout with Python 3, Git and GNU binutils. It scans GNU
 ```
 
 Use `scan` for read-only suggestions. `--discover` reports repeated instruction sequences and sample locations for future macros. `--json` reports per-file savings, the cost of reading the referenced macro definitions once, and verification results when requested.
+Use `--strings` to group consecutive `.asciz` declarations such as
+`op_mov: .asciz "mov"` and `reg_rax: .asciz "%rax"` into native GAS `.irp`
+lists. Each group uses one consistent label prefix and string prefix. This
+rewrite keeps the label names and adds no macro header dependency.
 The report also gives net savings after reading those definitions. Verified
 net savings count only the definitions needed by verified rewrites.
 The scanner ranks candidate macro includes by measured savings with their

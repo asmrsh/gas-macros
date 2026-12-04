@@ -51,6 +51,7 @@ WS_BRANCHES = {
 STACK = re.compile(r"(pushq|popq)\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))")
 ARG_MOVE = re.compile(r"movq\s+%(rdi|rsi|rdx|rcx|r8|r9)\s*,\s*%(r(?:ax|bx|cx|dx|si|di|sp|bp|[89]|1[0-5]))")
 CLEAR_QWORD = re.compile(rf"movq\s+\$0\s*,\s*((?:{IMMEDIATE})?\({REGISTER}\))")
+ASCIZ_LABEL = re.compile(rf'({SYMBOL}):\s*\.asciz\s+"(%?)([A-Za-z_][A-Za-z0-9_]*)"')
 ARG_REGISTERS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 RIP = re.compile(rf"{SYMBOL}(?=\(%rip\))")
 GPR_VARIANTS = (
@@ -69,7 +70,7 @@ class Edit:
     start: int
     end: int
     text: str
-    header: str
+    header: str | None
     rule: str
 
 
@@ -405,6 +406,25 @@ def saved_arguments(lines, start):
         yield len(destinations), "gas_save_args " + ", ".join(destinations), "gas_save_args"
 
 
+def string_tables(lines, start):
+    first = ASCIZ_LABEL.fullmatch(lines[start] or "")
+    if not first or not first[1].endswith(first[3]):
+        return
+    prefix = first[1].removesuffix(first[3])
+    string_prefix = first[2]
+    directive = ".irp name"
+    for end in range(start, len(lines)):
+        entry = ASCIZ_LABEL.fullmatch(lines[end] or "")
+        if not entry or entry[2] != string_prefix or entry[1] != prefix + entry[3]:
+            break
+        directive += ", " + entry[3]
+        if len(directive) > 108:
+            break
+        size = end - start + 1
+        if size >= 3:
+            yield size, f'{directive}\n{prefix}\\name: .asciz "{string_prefix}\\name"\n.endr', "irp_asciz"
+
+
 def select_intervals(candidates):
     """Choose the highest total savings among non-overlapping source ranges."""
     ordered = sorted(candidates, key=lambda item: (item[1].end, item[1].start, item[1].rule))
@@ -433,7 +453,7 @@ def select_intervals(candidates):
 
 
 def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=False, arguments=False,
-            sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False):
+            sparse=None, gas_sparse=False, whole=False, vary_registers=False, projection=None, clear=False, strings=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -483,6 +503,8 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             groups["gas-macros/stack.inc"].extend((i, length, text, name) for length, text, name in stack_runs(visible, i))
         if clear:
             groups["gas-macros/clear.inc"].extend((i, length, text, name) for length, text, name in clear_qwords(visible, i))
+        if strings:
+            groups[None].extend((i, length, text, name) for length, text, name in string_tables(visible, i))
     if arguments:
         arguments_view = visible.copy()
         for index, (instruction, _, _) in argument_notes.items():
@@ -496,14 +518,14 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
         result = list(lines)
         for edit in sorted(edits, key=lambda e: e.start, reverse=True):
             result[edit.start:edit.end] = [edit.text]
-        headers = sorted({e.header for e in edits} - available)
+        headers = sorted({e.header for e in edits if e.header is not None} - available)
         result[insert:insert] = [f'.include "{header}"{newline}' for header in headers]
         return "".join(result)
 
     newline = "\r\n" if "\r\n" in src and "\n" not in src.replace("\r\n", "") else "\n"
     candidates = defaultdict(list)
     for header, matches in groups.items():
-        gas_header = header.startswith("gas-macros/")
+        gas_header = header is not None and header.startswith("gas-macros/")
         projected = projection and gas_header and projection(header)
         for start, size, replacement, rule in matches:
             include = header
@@ -523,7 +545,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
                         _, register, note = argument_notes[i]
                         if note:
                             comments.append(f"# %{register} = {note}")
-            text = newline.join(indent + line for line in (*comments, replacement)) + ending
+            text = newline.join(indent + line for line in (*comments, *replacement.splitlines())) + ending
             delta = measure("".join(lines[start:end])) - measure(text)
             if delta > 0:
                 candidates[include].append((delta, Edit(start, end, text, include, rule)))
@@ -538,7 +560,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
     selected = []
     covered = set()
     cost = initial_cost
-    for _, header, extra in sorted(ranked, key=lambda row: (-row[0], row[1])):
+    for _, header, extra in sorted(ranked, key=lambda row: (-row[0], row[1] or "")):
         if any(not covered.isdisjoint(range(edit.start, edit.end)) for edit in extra):
             extra = select_intervals(candidate for candidate in candidates[header]
                                      if covered.isdisjoint(range(candidate[1].start, candidate[1].end)))
@@ -749,6 +771,7 @@ def main():
     parser.add_argument("--stack", action="store_true", help="group pushes and pops into register-list macros")
     parser.add_argument("--args", action="store_true", help="group sequential SysV argument register copies")
     parser.add_argument("--clear", action="store_true", help="group consecutive qword stores of zero")
+    parser.add_argument("--strings", action="store_true", help="group repeated labeled strings with a GAS .irp")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     parser.add_argument("--unit", type=Path, action="append", default=[],
                         help="verify a header through a GAS source that directly includes it (repeatable)")
@@ -830,7 +853,7 @@ def main():
         root = root_for_file()
         after, edits = rewrite(before, project_rules(root), measure, patterns, path, resolver, args.stack,
                                args.args, *project_includes(root), vary_registers=args.vary_registers,
-                               projection=lambda header: projection(root, header), clear=args.clear)
+                               projection=lambda header: projection(root, header), clear=args.clear, strings=args.strings)
         if before != after:
             plans.append((path, root_for_file(), before, after, edits))
     verified = set()
@@ -840,7 +863,8 @@ def main():
     for plan in plans:
         path, root, _, _, edits = plan
         try:
-            used = definitions_for({e.header for e in edits}, root, project_includes(root)[0], extra)
+            used = definitions_for({e.header for e in edits if e.header is not None},
+                                   root, project_includes(root)[0], extra)
         except (OSError, ValueError) as error:
             if args.mode == "apply":
                 raise

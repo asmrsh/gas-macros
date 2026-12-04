@@ -354,6 +354,27 @@ other:
         self.assertIn("gas_clear_qwords " + ", ".join(["counter(%rip), -8(%rsp), (%rdi)"] * 3), output)
         self.assertEqual(self.cli("scan", "--clear")["files"], [])
 
+    def test_string_tables_preserve_labels_without_importing_headers(self):
+        names = ("movq", "movl", "cmpq", "cmpl", "testq")
+        regs = ("rax", "rbx", "rcx", "rdx", "r8")
+        separator = 'arbitrary: .asciz "a string with whitespace"\n'
+        source = (".section .rodata\n"
+                  + "".join(f'op_{name}: .asciz "{name}"\n' for name in names)
+                  + separator
+                  + "".join(f'reg_{reg}: .asciz "%{reg}"\n' for reg in regs))
+        self.file.write_text(source)
+        self.assertEqual(self.cli("scan")["files"], [])
+        report = self.cli("apply", "--strings")
+        self.assertEqual(report["files"][0]["rules"], {"irp_asciz": 2})
+        self.assertGreater(report["verified_net_saved"], 0)
+        self.assertEqual(report["definition_cost"], 0)
+        output = self.file.read_text()
+        self.assertIn('op_\\name: .asciz "\\name"', output)
+        self.assertIn('reg_\\name: .asciz "%\\name"', output)
+        self.assertIn(separator, output)
+        self.assertNotIn(".include", output)
+        self.assertEqual(self.cli("scan", "--strings")["files"], [])
+
     def test_index_address_templates_preserve_registers_and_instructions(self):
         in_place = "    shlq $5, %rax\n    leaq table(%rip), %rdx\n    addq %rax, %rdx\n"
         copied = "    movq %r12, %rax\n" + in_place
