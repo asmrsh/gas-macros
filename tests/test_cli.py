@@ -55,6 +55,15 @@ class MacroCLI(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         return result.stderr
 
+    def test_tail_wrapper_preserves_its_api_annotation_and_relocation(self):
+        contract = "# asmr-api: in: rdi | clobber: rax | ret: rax"
+        source = '.include "gas-macros/elf.inc"\n.globl wrapper\n.gas_comdat wrapper\n'
+        self.file.write_text(source + f"wrapper: {contract}\n    jmp target\n")
+        result, = self.cli("apply", "--tail-jumps", "--only-rule", "gas_tail", "-I", HEADERS)["files"]
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["rules"], {"gas_tail": 1})
+        self.assertIn(f"gas_tail wrapper, target {contract}\n", self.file.read_text())
+
     def test_cfi_runs_keep_offsets_on_the_original_instruction_boundaries(self):
         saved = "    .cfi_def_cfa_offset 16\n    .cfi_offset %rbp, -16\n"
         other = "    .cfi_def_cfa_offset 16\n    .cfi_offset %rbp, -8\n"

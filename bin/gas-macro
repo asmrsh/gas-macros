@@ -1109,7 +1109,7 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             vary_targets=False, min_instructions=3, unmatched=False, only_rules=(), suggest_imports=False,
             globals_list=False, vary_immediates=False, context_includes=None, include_groups=(),
             rust_call_aliases=False, rust_declarations=False, data_runs=False, cfi_runs=False,
-            repeat_data=False, shared_header=None):
+            repeat_data=False, shared_header=None, tail_jumps=False):
     lines = src.splitlines(keepends=True)
     insert, wrapped = import_position(lines)
     argument_notes = {} if arguments else None
@@ -1185,6 +1185,13 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             groups["gas-macros/branch-cases.inc"].extend((i, length, text, name)
                                                         for text, length, name in branch_cases(visible, i))
         groups["gas-macros/equ.inc"].extend((i, length, text, name) for text, length, name in constants(visible, i))
+        if tail_jumps and clean.startswith(".gas_comdat ") and i + 2 < len(visible):
+            section = re.fullmatch(r"\.gas_comdat\s+([A-Za-z_][\w.]*)", clean)
+            label = re.fullmatch(r"([A-Za-z_][\w.]*):\s*(# asmr-api: .+)", lines[i + 1].strip())
+            jump = re.fullmatch(r"jmp\s+([A-Za-z_][\w.]*)", lines[i + 2].strip())
+            if section and label and jump and visible[i + 2] and section[1] == label[1]:
+                text = f"gas_tail {section[1]}, {jump[1]} {label[2]}"
+                groups["gas-macros/elf.inc"].append((i, 3, text, "gas_tail"))
         if stack:
             groups["gas-macros/stack.inc"].extend((i, length, text, name) for length, text, name in stack_runs(visible, i))
         if clear:
@@ -1298,7 +1305,8 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             if include is not None and include.startswith(SPARSE_PREFIX):
                 if include in sparse:
                     sparse_export = include.removeprefix(SPARSE_PREFIX).removesuffix(".inc").replace("/", "::")
-            if (rule == "gas_pass_args" and required_export is None and include is not None and include not in sparse
+            if (rule in {"gas_pass_args", "gas_tail"} and required_export is None
+                    and include is not None and include not in sparse
                     and installed_header is not None and not installed_header(include, rule)):
                 if not suggest_imports:
                     continue
@@ -1934,6 +1942,7 @@ def main():
     parser.add_argument("--shared-compiler-macros", action="store_true",
                         help="replace identical compiler macros in .s files with verified locked sparse includes")
     parser.add_argument("--cases", action="store_true", help="group equality branches that jump to different targets")
+    parser.add_argument("--tail-jumps", action="store_true", help="group annotated COMDAT tail wrappers")
     parser.add_argument("-I", dest="includes", type=Path, action="append", default=[])
     callers = parser.add_mutually_exclusive_group()
     callers.add_argument("--unit", type=Path, action="append", default=[],
@@ -2128,6 +2137,7 @@ def main():
                                        rust_call_aliases=args.rust_call_aliases,
                                        rust_declarations=args.rust_declarations, data_runs=args.data_runs,
                                        cfi_runs=args.cfi_runs, repeat_data=args.repeat_data,
+                                       tail_jumps=args.tail_jumps,
                                        shared_header=(lambda header: shared_source(root, header))
                                        if args.shared_compiler_macros and path.suffix == ".s" else None)
         if before != after and not (args.skip_failed and str(path) in failures):
