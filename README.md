@@ -86,6 +86,8 @@ Use `gas_next %rcx, .Lloop` to advance a single cursor and jump.
 It multiplies the accumulator by 10, adds an already decoded digit, and
 advances the cursor by one byte. The caller handles digit validation and
 overflow. The scanner verifies replacements against the original instructions.
+Use `gas_digit .Linvalid` to decode an ASCII digit in `%eax` and branch if the
+result is outside 0–9. Pass another 32-bit register as the second argument.
 
 `gas-macros/mmap.inc` provides `gas_mmap_rw length` for a private anonymous
 read/write mapping on Linux x86-64. Pass a byte length such as `$4096` or

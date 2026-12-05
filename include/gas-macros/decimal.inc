@@ -10,4 +10,13 @@
     incq \cursor
 .endm
 
+# Decode an ASCII digit in place and branch if the result is outside 0..9.
+# gas-macro: match
+# asmr-api: in: invalid target, 32-bit register containing an ASCII byte default eax | clobber: value register, flags | ret: value minus ASCII zero, branches when the unsigned result exceeds nine
+.macro gas_digit target, value=%eax
+    subl $'0', \value
+    cmpl $9, \value
+    ja \target
+.endm
+
 .endif
