@@ -64,6 +64,28 @@ class MacroCLI(unittest.TestCase):
         self.assertEqual(result["rules"], {"gas_tail": 1})
         self.assertIn(f"gas_tail wrapper, target {contract}\n", self.file.read_text())
 
+    def test_suggested_macro_is_the_one_missing_from_the_installed_header(self):
+        elf = self.root / ".asmr/include/gas-macros/elf.inc"
+        elf.parent.mkdir(parents=True)
+        elf.write_text((HEADERS / "gas-macros/elf.inc").read_text().split(".macro gas_tail", 1)[0] + ".endif\n")
+        contract = "# asmr-api: in: rdi | clobber: rax | ret: rax"
+        self.file.write_text('.include "gas-macros/elf.inc"\n' + "".join(
+            f".globl wrapper_{i}\n.gas_comdat wrapper_{i}\nwrapper_{i}: {contract}\n    jmp target\n"
+            for i in range(6)))
+        options = ("--tail-jumps", "--only-rule", "gas_tail")
+        self.assertEqual(self.cli("scan", "--installed-only", *options)["files"], [])
+        candidate, = self.cli("scan", "--suggest-imports", "--diff", *options)["files"]
+        self.assertEqual(candidate["required_imports"], ["gas-macros::gas_tail"])
+        self.assertIn('+.include "asmr-reuse/gas-macros/gas_tail.inc"', candidate["diff"])
+
+        branch = elf.with_name("test-branch.inc")
+        branch.write_text(".macro gas_test_jz width, value, target\n"
+                          "    test\\width\\() \\value, \\value\n    jz \\target\n.endm\n")
+        self.file.write_text('.include "gas-macros/test-branch.inc"\n.text\n'
+                             + "    testq %rax, %rax\n    jl .Lnegative\n" * 24 + ".Lnegative:\n    ret\n")
+        candidate, = self.cli("scan", "--suggest-imports", "--only-rule", "gas_test_jl")["files"]
+        self.assertEqual(candidate["required_imports"], ["gas-macros::gas_test_jl"])
+
     def test_cfi_runs_keep_offsets_on_the_original_instruction_boundaries(self):
         saved = "    .cfi_def_cfa_offset 16\n    .cfi_offset %rbp, -16\n"
         other = "    .cfi_def_cfa_offset 16\n    .cfi_offset %rbp, -8\n"

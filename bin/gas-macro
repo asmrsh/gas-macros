@@ -1294,10 +1294,12 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             include = header
             required_export = None
             locked = f"{SPARSE_PREFIX}gas-macros/{rule}.inc"
-            if projected or (gas_sparse and gas_header and header not in imported):
+            missing_macro = (gas_header and installed_header is not None
+                             and not installed_header(header, rule))
+            if projected or missing_macro or (gas_sparse and gas_header and header not in imported):
                 if locked in sparse:
                     include = locked
-                elif projected or not whole:
+                elif projected or missing_macro or not whole:
                     if not suggest_imports:
                         continue
                     required_export = f"gas-macros::{rule}"
@@ -1305,12 +1307,6 @@ def rewrite(src, rules, measure, found=None, path=None, resolve=None, stack=Fals
             if include is not None and include.startswith(SPARSE_PREFIX):
                 if include in sparse:
                     sparse_export = include.removeprefix(SPARSE_PREFIX).removesuffix(".inc").replace("/", "::")
-            if (rule in {"gas_pass_args", "gas_tail"} and required_export is None
-                    and include is not None and include not in sparse
-                    and installed_header is not None and not installed_header(include, rule)):
-                if not suggest_imports:
-                    continue
-                required_export = "gas-macros::gas_pass_args"
             if required_export is None and include in available:
                 if available[include] >= start:
                     continue
@@ -2029,7 +2025,7 @@ def main():
             locked = f"{SPARSE_PREFIX}gas-macros/{name}.inc"
             installed = find_include(root, header, extra)
             if (locked in headers or installed is None or matching_declarations(header_lines(installed), name)
-                    or (args.suggest_imports and projection(root, header))):
+                    or args.suggest_imports):
                 selected.append(rule)
         selected.extend(locked_templates(args.macro, root, headers, extra))
         if args.locked:
