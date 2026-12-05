@@ -62,6 +62,9 @@ entries. It scales the index in place and leaves the element address in
 `%rdx`. Use `gas_index_addr_copy table, $5, %r12, %rax, %rdx` to preserve
 the index. Pass distinct registers. Both forms set flags with the final
 addition, and the scanner matches their instruction sequences automatically.
+Use `gas_span %rbx, buffer, 4096` to set `%rdi` to the first argument, `%rsi`
+to the buffer address and `%rdx` to its length. `gas_span32` writes `%edx`
+for a zero-extended length. Both preserve the original move order.
 
 `gas-macros/call.inc` provides `gas_call_addr label, callee`. It loads the
 RIP-relative address of `label` into `%rdi` and directly calls `callee`.

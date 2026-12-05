@@ -1719,11 +1719,23 @@ other: .asciz "with NUL"
             (project / "shared.s").write_text(shared)
         for i in range(3):
             (first / f"local{i}.s").write_text(local)
+        (first / "another.s").write_text(shared)
         self.file = first
         (candidate,) = self.cli("scan", second, "--discover", "5", "--cross-project")["discovered"]
-        self.assertEqual(candidate["matches"], 2)
+        self.assertEqual(candidate["matches"], 3)
         self.assertEqual(candidate["projects"], 2)
-        self.assertEqual(candidate["examples"], [f"{first}/shared.s:2", f"{second}/shared.s:2"])
+        self.assertEqual(candidate["project_matches"], {str(first): 2, str(second): 1})
+        self.assertEqual(candidate["examples"], [f"{first}/another.s:2", f"{second}/shared.s:2"])
+
+    def test_discover_rip_symbols_keep_identity_addends_and_relocation_modifiers(self):
+        self.file.write_text(".text\n" + "".join(
+            f"{i}:\n    leaq {first}+0x10(%rip), %rdi\n"
+            f"    movq {second}@GOTPCREL(%rip), %rsi\n    ret\n"
+            for i, (first, second) in enumerate((('a', 'a'), ('b', 'b'), ('c', 'c'), ('a', 'c')), 1)))
+        candidate, = self.cli("scan", "--discover", "5")["discovered"]
+        self.assertEqual(candidate["matches"], 3)
+        self.assertEqual(candidate["pattern"], ["leaq <symbol1>+0x10(%rip), %rdi",
+                                                "movq <symbol1>@GOTPCREL(%rip), %rsi", "ret"])
 
     def test_discover_short_patterns_with_local_branch_targets(self):
         self.file.write_text(".text\n    testq %rax, %rax\n    jz .Lfirst\n.Lfirst:\n    ret\n"

@@ -105,7 +105,8 @@ ELF64_SECTION = Struct("<IIQQQQIIQQ")
 ELF64_SYMBOL = Struct("<IBBHQQ")
 ELF64_RELOCATIONS = {4: Struct("<QQq"), 9: Struct("<QQ")}
 ARG_REGISTERS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
-RIP = re.compile(rf"{SYMBOL}(?=\(%rip\))")
+RIP = re.compile(rf"(?<![A-Za-z0-9_.$@]){SYMBOL}"
+                 rf"(?=(?:@[A-Za-z0-9_]+)?(?:\s*[+-]\s*{INTEGER})?\s*\(%rip\))")
 GPR_VARIANTS = (
     ("rax", "eax", "ax", "al", "ah"), ("rbx", "ebx", "bx", "bl", "bh"),
     ("rcx", "ecx", "cx", "cl", "ch"), ("rdx", "edx", "dx", "dl", "dh"),
@@ -616,6 +617,7 @@ def discover(lines, path, found, vary_registers, vary_targets, vary_immediates, 
         registers = {}
         targets = {}
         immediates = {}
+        symbols = {}
 
         def register_slot(match):
             alias = REGISTER_ALIAS.get(match[1])
@@ -633,10 +635,14 @@ def discover(lines, path, found, vary_registers, vary_targets, vary_immediates, 
             slot = immediates.setdefault(key, len(immediates) + 1)
             return f"$<imm{slot}>"
 
+        def symbol_slot(match):
+            slot = symbols.setdefault(match[0], len(symbols) + 1)
+            return f"<symbol{slot}>"
+
         for line in lines[i:i + 5]:
             if not line or not INSTRUCTION.fullmatch(line) or line.endswith(":"):
                 break
-            normalized = RIP.sub("<symbol>", " ".join(canonical_branch(line).split()))
+            normalized = RIP.sub(symbol_slot, " ".join(canonical_branch(line).split()))
             if vary_targets and (branch := LOCAL_BRANCH.fullmatch(normalized)) and branch[1] in DIRECT_BRANCHES:
                 slot = targets.setdefault(branch[2], len(targets) + 1)
                 normalized = f"{branch[1]} <target{slot}>"
@@ -1870,12 +1876,16 @@ def summary(patterns, limit, cross_project=False):
         row = {"matches": len(available), "pattern": block, "examples": examples}
         if cross_project:
             samples = {}
+            matches_by_project = Counter()
             for file, start in available:
-                samples.setdefault(package_root(file), f"{file}:{start + 1}")
+                root = package_root(file)
+                samples.setdefault(root, f"{file}:{start + 1}")
+                matches_by_project[str(root)] += 1
             if len(samples) < min_projects:
                 continue
             row["projects"] = len(samples)
             row["examples"] = list(samples.values())[:3]
+            row["project_matches"] = dict(matches_by_project)
         for p, n in available:
             covered[p].update(range(n, n + len(block)))
         report.append(row)
@@ -2125,7 +2135,8 @@ def main():
                                        strings=args.strings, tables=args.tables, cases=args.cases,
                                        local_header=(lambda name: local_header(root, name)) if args.local else None,
                                        installed_header=(lambda name, macro: installed_header(root, name, macro))
-                                       if args.installed_only or args.suggest_imports else None, preserve_comments=args.comments,
+                                       if args.installed_only or args.suggest_imports or args.locked else None,
+                                       preserve_comments=args.comments,
                                        vary_targets=args.vary_targets, min_instructions=args.min_instructions or 3,
                                        unmatched=args.unmatched, only_rules=args.only_rule, suggest_imports=args.suggest_imports,
                                        globals_list=args.globals, vary_immediates=args.vary_immediates,

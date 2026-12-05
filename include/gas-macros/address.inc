@@ -20,4 +20,21 @@
     addq \scratch, \result
 .endm
 
+# Set up three SysV arguments for an operation on a fixed-size buffer.
+# gas-macro: match
+# asmr-api: in: first argument operand, buffer symbol, length immediate | clobber: rdi, rsi, rdx | ret: arguments in rdi, rsi, rdx
+.macro gas_span source, label, length
+    movq \source, %rdi
+    leaq \label(%rip), %rsi
+    movq $\length, %rdx
+.endm
+
+# gas-macro: match
+# asmr-api: in: first argument operand, buffer symbol, 32-bit length immediate | clobber: rdi, rsi, rdx | ret: arguments in rdi, rsi, rdx with zero-extended length
+.macro gas_span32 source, label, length
+    movq \source, %rdi
+    leaq \label(%rip), %rsi
+    movl $\length, %edx
+.endm
+
 .endif
